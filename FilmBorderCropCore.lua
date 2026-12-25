@@ -33,6 +33,8 @@ local ENGINE_WIN_URL = "https://github.com/G00dKarma/FilmBorderCrop.lrplugin/rel
 local ENGINE_MAC_URL = "https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest/download/film_crop_detector-macos.tar.gz"
 local MODEL_URL = "https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection/resolve/main/orientation_model_v2_0.9882.onnx"
 local MODEL_FILENAME = "orientation_model_v2_0.9882.onnx"
+local BORDER_MODEL_URL = "https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest/download/film_border_v1.onnx"
+local BORDER_MODEL_FILENAME = "film_border_v1.onnx"
 
 local function joinPath(base, ...)
     local p = base
@@ -85,16 +87,24 @@ local function findStandaloneBinary()
     return nil
 end
 
-local function findOrientationModel()
-    local pluginModel = joinPath(_PLUGIN.path, "models", MODEL_FILENAME)
+local function findNamedModel(filename)
+    local pluginModel = joinPath(_PLUGIN.path, "models", filename)
     if LrFileUtils.exists(pluginModel) then
         return pluginModel
     end
-    local appDataModel = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", "models", MODEL_FILENAME)
+    local appDataModel = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", "models", filename)
     if LrFileUtils.exists(appDataModel) then
         return appDataModel
     end
     return nil
+end
+
+local function findOrientationModel()
+    return findNamedModel(MODEL_FILENAME)
+end
+
+local function findBorderModel()
+    return findNamedModel(BORDER_MODEL_FILENAME)
 end
 
 local function findVenvPython()
@@ -114,6 +124,7 @@ function Core.getInstallStatus()
     local binaryPath = findStandaloneBinary()
     local venvPython = findVenvPython()
     local modelPath = findOrientationModel()
+    local borderModelPath = findBorderModel()
     local storageRoot = getStorageRoot()
     return {
         hasBinary = binaryPath ~= nil,
@@ -122,6 +133,8 @@ function Core.getInstallStatus()
         venvPython = venvPython,
         hasModel = modelPath ~= nil,
         modelPath = modelPath,
+        hasBorderModel = borderModelPath ~= nil,
+        borderModelPath = borderModelPath,
         storageRoot = storageRoot,
     }
 end
@@ -185,9 +198,11 @@ function Core.getPendingDownloadBytes()
     total = total + fileSizeBytes(LrPathUtils.child(tempDir, "fbc_engine_win.zip"))
     total = total + fileSizeBytes(LrPathUtils.child(tempDir, "fbc_engine_mac.tar.gz"))
 
-    local pluginTmp = joinPath(_PLUGIN.path, "models", MODEL_FILENAME .. ".tmp")
-    local appTmp = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", "models", MODEL_FILENAME .. ".tmp")
-    total = total + math.max(fileSizeBytes(pluginTmp), fileSizeBytes(appTmp))
+    for _, fname in ipairs({ MODEL_FILENAME, BORDER_MODEL_FILENAME }) do
+        local pluginTmp = joinPath(_PLUGIN.path, "models", fname .. ".tmp")
+        local appTmp = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", "models", fname .. ".tmp")
+        total = total + math.max(fileSizeBytes(pluginTmp), fileSizeBytes(appTmp))
+    end
     return total
 end
 
@@ -284,9 +299,9 @@ function Core.installEngine(statusCb, forceDownload)
     end
 end
 
-function Core.installModel(statusCb, forceDownload)
+local function downloadOnnxModel(filename, url, minBytes, label, tag, statusCb, forceDownload)
     if not forceDownload then
-        local existing = findOrientationModel()
+        local existing = findNamedModel(filename)
         if existing then
             return true, existing
         end
@@ -294,22 +309,22 @@ function Core.installModel(statusCb, forceDownload)
 
     local root = getStorageRoot()
     local modelsDir = LrPathUtils.child(root, "models")
-    local destModel = LrPathUtils.child(modelsDir, MODEL_FILENAME)
+    local destModel = LrPathUtils.child(modelsDir, filename)
     local tmpModel = destModel .. ".tmp"
     LrFileUtils.createAllDirectories(modelsDir)
 
     if statusCb then
-        statusCb("Загрузка ИИ-модели (~80 МБ)")
+        statusCb(label)
     end
 
     local tempDir = LrPathUtils.getStandardFilePath("temp")
     if WIN_ENV then
-        local psPath = LrPathUtils.child(tempDir, "fbc_install_model.ps1")
-        local logPath = LrPathUtils.child(tempDir, "fbc_install_model.log")
+        local psPath = LrPathUtils.child(tempDir, "fbc_install_" .. tag .. ".ps1")
+        local logPath = LrPathUtils.child(tempDir, "fbc_install_" .. tag .. ".log")
         local psBody = table.concat({
             "$ErrorActionPreference = 'Stop'",
             "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
-            string.format("$url = '%s'", psEscapeSingleQuote(MODEL_URL)),
+            string.format("$url = '%s'", psEscapeSingleQuote(url)),
             string.format("$tmp = '%s'", psEscapeSingleQuote(tmpModel)),
             string.format("$dest = '%s'", psEscapeSingleQuote(destModel)),
             string.format("$log = '%s'", psEscapeSingleQuote(logPath)),
@@ -323,7 +338,7 @@ function Core.installModel(statusCb, forceDownload)
             "    $wc = New-Object System.Net.WebClient",
             "    $wc.DownloadFile($url, $tmp)",
             "  }",
-            "  if ((Get-Item $tmp).Length -lt 10000000) { throw 'Downloaded model looks incomplete' }",
+            string.format("  if ((Get-Item $tmp).Length -lt %d) { throw 'Downloaded model looks incomplete' }", minBytes),
             "  Move-Item -Path $tmp -Destination $dest -Force",
             "} catch {",
             "  $_ | Out-String | Set-Content -Path $log -Encoding UTF8",
@@ -351,7 +366,7 @@ function Core.installModel(statusCb, forceDownload)
     else
         local cmd = table.concat({
             "curl -fL --retry 3",
-            shEscapeSingleQuote(MODEL_URL),
+            shEscapeSingleQuote(url),
             "-o", shEscapeSingleQuote(tmpModel),
             "&& mv -f", shEscapeSingleQuote(tmpModel), shEscapeSingleQuote(destModel),
         }, " ")
@@ -361,6 +376,14 @@ function Core.installModel(statusCb, forceDownload)
         end
         return true, destModel
     end
+end
+
+function Core.installModel(statusCb, forceDownload)
+    return downloadOnnxModel(MODEL_FILENAME, MODEL_URL, 10000000, "Загрузка ИИ-модели автоповорота (~80 МБ)", "model", statusCb, forceDownload)
+end
+
+function Core.installBorderModel(statusCb, forceDownload)
+    return downloadOnnxModel(BORDER_MODEL_FILENAME, BORDER_MODEL_URL, 2000000, "Загрузка ИИ-модели рамки (~8 МБ)", "border_model", statusCb, forceDownload)
 end
 
 local function readKvFile(path)
@@ -690,7 +713,7 @@ local function appendDebugLog(debugDir, line)
     end
 end
 
-local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
+local function buildCommand(runner, modelPath, borderModelPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
     local debugFlag = ""
     if debugImgPath and debugImgPath ~= "" then
         debugFlag = string.format(' --debug-out "%s"', debugImgPath)
@@ -701,6 +724,11 @@ local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedF
         modelFlag = string.format(' --model-path "%s"', modelPath)
     end
 
+    local borderModelFlag = ""
+    if borderModelPath and borderModelPath ~= "" then
+        borderModelFlag = string.format(' --border-model-path "%s"', borderModelPath)
+    end
+
     local execPrefix
     if runner.mode == "binary" then
         execPrefix = string.format('"%s"', runner.exe)
@@ -709,7 +737,7 @@ local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedF
     end
 
     local args = string.format(
-        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --pad-border %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s',
+        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --pad-border %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s%s',
         execPrefix,
         jpgPath,
         opts.borderMode,
@@ -728,6 +756,7 @@ local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedF
         ori,
         kvPath,
         modelFlag,
+        borderModelFlag,
         debugFlag
     )
 
@@ -768,6 +797,17 @@ function Core.runOnSelection(opts)
                     "critical"
                 )
                 return
+            end
+        end
+
+        local borderModelPath = findBorderModel()
+        if not borderModelPath then
+            progress:setCaption("Загрузка ИИ-модели поиска рамки (~8 МБ)...")
+            local bOk, bRes = Core.installBorderModel(function(msg)
+                progress:setCaption(msg)
+            end, false)
+            if bOk then
+                borderModelPath = bRes
             end
         end
 
@@ -885,7 +925,7 @@ function Core.runOnSelection(opts)
                 local dev = photo:getDevelopSettings() or {}
                 local ori = dev.orientation or "AB"
 
-                local cmd = buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
+                local cmd = buildCommand(runner, modelPath, borderModelPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
                 local exitCode = LrTasks.execute(cmd)
 
                 local kv, kvErr = readKvFile(kvPath)

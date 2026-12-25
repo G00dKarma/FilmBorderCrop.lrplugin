@@ -357,8 +357,11 @@ def detect_film_frame(
     angle_source: str = "best",
     is_negative: bool = False,
     film_format: str = "auto",
+    border_model_path: str | None = None,
+    use_ai_border: bool = True,
 ) -> dict[str, Any]:
     """Detect the inner photographic rectangle and tilt angle in visual coordinates."""
+    ai_pred = _predict_border_ai(img, border_model_path) if use_ai_border else None
     gray_img = img.convert("L")
     w_orig, h_orig = gray_img.size
 
@@ -471,6 +474,60 @@ def detect_film_frame(
                     ):
                         u, s, strengths, slope, intercept, inliers = u3, s3, st3, sl3, ic3, inl3
                         inlier_count = inl3_cnt
+
+        # Hybrid AI semantic corridor check: veto interior shadow jumps & re-scan outer rebate
+        if ai_pred is not None:
+            m_ai = float(ai_pred["margins"][side])
+            depth_side = float(h if side in ("top", "bottom") else w)
+            ai_px = m_ai * depth_side
+            med_s_cv = float(np.median(s[inliers])) if inlier_count > 0 else depth_side * 0.5
+            med_g_cv = float(np.median(strengths[inliers])) if inlier_count > 0 else 0.0
+            res_cv = np.abs(s[inliers] - (slope * u[inliers] + intercept)) if inlier_count > 0 else np.array([99.0])
+            rms_cv = float(np.sqrt(np.mean(res_cv * res_cv))) if len(res_cv) > 0 else 99.0
+            rock_solid_holder = inlier_count >= 65 and med_g_cv >= 18.0 and rms_cv <= 1.25
+
+            if (
+                not rock_solid_holder
+                and inlier_count > 0
+                and med_s_cv > ai_px + max(10.0, depth_side * 0.04)
+                and m_ai <= 0.12
+            ):
+                # Check AI semantic mask between AI edge and CV cut; if >=0.55 it's real scene content
+                mask_256 = ai_pred["mask"]
+                i0_m = max(0, int(round(m_ai * 256.0)) + 2)
+                i1_m = min(255, int(round((med_s_cv / max(1.0, depth_side)) * 256.0)) - 2)
+                c_lo, c_hi = int(256 * 0.2), int(256 * 0.8)
+                if i1_m > i0_m:
+                    if side == "top":
+                        patch_m = mask_256[i0_m:i1_m, c_lo:c_hi]
+                    elif side == "bottom":
+                        patch_m = mask_256[256 - i1_m : 256 - i0_m, c_lo:c_hi]
+                    elif side == "left":
+                        patch_m = mask_256[c_lo:c_hi, i0_m:i1_m]
+                    else:
+                        patch_m = mask_256[c_lo:c_hi, 256 - i1_m : 256 - i0_m]
+                    interior_prob = float(np.mean(patch_m)) if patch_m.size > 0 else 0.0
+                else:
+                    interior_prob = 0.0
+
+                if interior_prob >= 0.55:
+                    corridor_frac = min(0.42, max(0.045, m_ai + 0.035))
+                    corr_thresh = max(6.0, min(dark_thresh, black_floor + 14.0))
+                    uc, sc, stc = _sample_edge_points(
+                        gray, side, corr_thresh, max_scan_frac=corridor_frac, strict=False
+                    )
+                    slc, icc, inlc = _ransac_line(uc, sc, max_slope=max_slope, tol_px=tol_px)
+                    if int(inlc.sum()) >= 10:
+                        u, s, strengths, slope, intercept, inliers = uc, sc, stc, slc, icc, inlc
+                        inlier_count = int(inliers.sum())
+                    else:
+                        # Suppress false deep cut so symmetry/AI perimeter restores it cleanly
+                        u = np.array([], dtype=np.float64)
+                        s = np.array([], dtype=np.float64)
+                        strengths = np.array([], dtype=np.float64)
+                        slope, intercept = 0.0, 0.0
+                        inliers = np.zeros(0, dtype=bool)
+                        inlier_count = 0
 
         sides_data[side] = (u, s, strengths, slope, intercept, inliers)
         if inlier_count >= 8:
@@ -879,6 +936,42 @@ def detect_film_frame(
     has_strong_anchor = (max_inliers >= 24 and best_score >= 25.0) or any(strong_sides.values())
     has_border = bool((is_negative or dark_flat_sides >= 2) and has_strong_anchor)
 
+    if ai_pred is not None:
+        p_b = float(ai_pred["p_border"])
+        ai_perim_cnt = sum(1 for v in ai_pred["margins"].values() if 0.004 <= v <= 0.06)
+        if not is_negative and p_b < 0.30 and max_inliers < 28:
+            has_border = False
+        elif not has_border and p_b >= 0.85 and (ai_perim_cnt >= 2 or any(strong_sides.values())):
+            has_border = True
+            if not any(use_detected.values()):
+                # Seed frame perimeter from AI semantic edges + tilt so symmetry/crop work cleanly
+                ai_m = ai_pred["margins"]
+                frame_tilt_deg = float(np.clip(ai_pred["tilt_deg"], -max_angle_deg, max_angle_deg)) if abs(frame_tilt_deg) < 0.01 else frame_tilt_deg
+                tan_t = math.tan(math.radians(frame_tilt_deg))
+                cos_t = math.cos(math.radians(frame_tilt_deg))
+                y_top_mid = ai_m["top"] * h
+                y_bot_mid = (1.0 - ai_m["bottom"]) * h
+                x_left_mid = ai_m["left"] * w
+                x_right_mid = (1.0 - ai_m["right"]) * w
+                mid_x = 0.5 * (w - 1.0)
+                mid_y = 0.5 * (h - 1.0)
+                y_top_0 = y_top_mid - tan_t * mid_x
+                y_bot_0 = y_bot_mid - tan_t * mid_x
+                x_left_0 = x_left_mid + tan_t * mid_y
+                x_right_0 = x_right_mid + tan_t * mid_y
+                ym = 0.5 * (y_top_0 + y_bot_0)
+                xm = 0.5 * (x_left_0 + x_right_0)
+                denom = 1.0 + tan_t * tan_t
+                cx_work = (xm - tan_t * ym) / denom
+                cy_work = (tan_t * xm + ym) / denom
+                frame_h_work = max(10.0, (y_bot_0 - y_top_0) * cos_t)
+                frame_w_work = max(10.0, (x_right_0 - x_left_0) * cos_t)
+                cx = cx_work / scale
+                cy = cy_work / scale
+                frame_w = frame_w_work / scale
+                frame_h = frame_h_work / scale
+                confidence = max(confidence, min(0.85, p_b))
+
     # Sample clean outer film rebate tone & grain for optional missing-border padding
     border_px_samples: list[np.ndarray] = []
     for k_side, avail_val in (("top", border_top), ("bottom", border_bot), ("left", border_left), ("right", border_right)):
@@ -915,6 +1008,8 @@ def detect_film_frame(
         "dark_thresh": round(dark_thresh, 2),
         "confidence": round(confidence, 3),
         "has_border": has_border,
+        "ai_used": ai_pred is not None,
+        "ai_p_border": round(float(ai_pred["p_border"]), 3) if ai_pred is not None else -1.0,
         "is_negative": is_negative,
         "film_base": round(film_base, 2),
         "border_gray": round(border_gray, 2),
@@ -1250,29 +1345,30 @@ def _visual_to_lr_ab(
 
 
 MODEL_FILENAME = "orientation_model_v2_0.9882.onnx"
-_ORT_SESSION = None
+BORDER_MODEL_FILENAME = "film_border_v1.onnx"
+_ORT_SESSIONS: dict[str, Any] = {}
 
 
-def _find_orientation_model(explicit_model_path: str | None = None) -> Path | None:
-    """Locate the ONNX orientation model across dev, PyInstaller, and AppData paths."""
+def _find_model_file(filename: str, explicit_model_path: str | None = None) -> Path | None:
+    """Locate an ONNX model file across explicit, dev, PyInstaller, and AppData paths."""
     candidates: list[Path] = []
     if explicit_model_path:
         candidates.append(Path(explicit_model_path))
 
     exe_dir = Path(sys.executable).resolve().parent
     candidates.extend([
-        exe_dir / "models" / MODEL_FILENAME,
-        exe_dir.parent / "models" / MODEL_FILENAME,
-        exe_dir.parent.parent / "models" / MODEL_FILENAME,
-        Path(__file__).resolve().parent / "models" / MODEL_FILENAME,
+        exe_dir / "models" / filename,
+        exe_dir.parent / "models" / filename,
+        exe_dir.parent.parent / "models" / filename,
+        Path(__file__).resolve().parent / "models" / filename,
     ])
 
     import os
     appdata = os.environ.get("APPDATA")
     if appdata:
-        candidates.append(Path(appdata) / "FilmBorderCrop" / "models" / MODEL_FILENAME)
+        candidates.append(Path(appdata) / "FilmBorderCrop" / "models" / filename)
     candidates.append(
-        Path.home() / "Library" / "Application Support" / "FilmBorderCrop" / "models" / MODEL_FILENAME
+        Path.home() / "Library" / "Application Support" / "FilmBorderCrop" / "models" / filename
     )
 
     for candidate in candidates:
@@ -1284,18 +1380,75 @@ def _find_orientation_model(explicit_model_path: str | None = None) -> Path | No
     return None
 
 
-def _get_orientation_session(explicit_model_path: str | None = None):
-    """Lazily load ONNX orientation classifier if available."""
-    global _ORT_SESSION
-    if _ORT_SESSION is not None:
-        return _ORT_SESSION
-    model_path = _find_orientation_model(explicit_model_path)
+def _get_ort_session(filename: str, explicit_model_path: str | None = None):
+    """Lazily load and cache an ONNX Runtime CPU session for the named model."""
+    cache_key = explicit_model_path or filename
+    if cache_key in _ORT_SESSIONS:
+        return _ORT_SESSIONS[cache_key]
+    model_path = _find_model_file(filename, explicit_model_path)
     if model_path is None:
         return None
     try:
         import onnxruntime as ort
-        _ORT_SESSION = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
-        return _ORT_SESSION
+        sess = ort.InferenceSession(str(model_path), providers=["CPUExecutionProvider"])
+        _ORT_SESSIONS[cache_key] = sess
+        return sess
+    except Exception:
+        return None
+
+
+def _find_orientation_model(explicit_model_path: str | None = None) -> Path | None:
+    """Locate the ONNX orientation model across dev, PyInstaller, and AppData paths."""
+    return _find_model_file(MODEL_FILENAME, explicit_model_path)
+
+
+def _get_orientation_session(explicit_model_path: str | None = None):
+    """Lazily load ONNX orientation classifier if available."""
+    return _get_ort_session(MODEL_FILENAME, explicit_model_path)
+
+
+def _sigmoid_np(x: np.ndarray) -> np.ndarray:
+    return 1.0 / (1.0 + np.exp(-np.clip(x, -40.0, 40.0)))
+
+
+def _predict_border_ai(img: Image.Image, explicit_model_path: str | None = None) -> dict[str, Any] | None:
+    """Run lightweight CoordUNetBorderNet ONNX semantic mask + global attribute inference."""
+    sess = _get_ort_session(BORDER_MODEL_FILENAME, explicit_model_path)
+    if sess is None:
+        return None
+    try:
+        small = img.convert("RGB").resize((256, 256), Image.Resampling.BILINEAR)
+        arr = (np.asarray(small, dtype=np.float32) / 255.0).transpose(2, 0, 1)[None, ...]
+        mask_logits, attrs = sess.run(None, {"image": arr})
+        mask = _sigmoid_np(mask_logits[0, 0]).astype(np.float32)
+        a = attrs[0]
+
+        c0, c1 = int(256 * 0.2), int(256 * 0.8)
+        prof_y = np.median(mask[:, c0:c1], axis=1)
+        prof_x = np.median(mask[c0:c1, :], axis=0)
+        idx_y = np.where(prof_y >= 0.5)[0]
+        idx_x = np.where(prof_x >= 0.5)[0]
+        if len(idx_x) >= 16 and len(idx_y) >= 16:
+            m_left = float(idx_x[0]) / 256.0
+            m_right = 1.0 - float(idx_x[-1] + 1) / 256.0
+            m_top = float(idx_y[0]) / 256.0
+            m_bottom = 1.0 - float(idx_y[-1] + 1) / 256.0
+        else:
+            m_left = m_right = m_top = m_bottom = 0.0
+
+        return {
+            "mask": mask,
+            "margins": {
+                "left": max(0.0, m_left),
+                "right": max(0.0, m_right),
+                "top": max(0.0, m_top),
+                "bottom": max(0.0, m_bottom),
+            },
+            "tilt_deg": float(np.tanh(a[4]) * 8.0),
+            "p_border": float(_sigmoid_np(a[5])),
+            "p_neg": float(_sigmoid_np(a[6])),
+            "p_120": float(_sigmoid_np(a[7])),
+        }
     except Exception:
         return None
 
@@ -1568,6 +1721,8 @@ def _write_kv_file(path: str, data: dict[str, Any]) -> None:
         if data.get("tone_curve"):
             lines.append("ToneCurvePV2012=" + ",".join(str(v) for v in data["tone_curve"]))
         lines.append(f"confidence={data['confidence']}")
+        lines.append(f"ai_used={1 if data.get('ai_used') else 0}")
+        lines.append(f"ai_p_border={data.get('ai_p_border', -1.0)}")
     else:
         err = str(data.get("error", "Unknown error")).replace("\r", " ").replace("\n", " ")
         lines.append("ok=0")
@@ -1613,6 +1768,7 @@ def main() -> int:
     parser.add_argument("--is-inverted", type=int, default=-1, help="Hint from LrC: 1=already positive, 0=raw negative, -1=auto")
     parser.add_argument("--orientation", default="AB", help="Lightroom Develop orientation code")
     parser.add_argument("--model-path", default=None, help="Optional explicit path to orientation ONNX model")
+    parser.add_argument("--border-model-path", default=None, help="Optional explicit path to border detection ONNX model")
     parser.add_argument("--pad-border", type=int, default=0, help="1 to compute border padding fractions for missing sides")
     parser.add_argument("--pad-apply", type=int, default=0, help="1 to paint padding onto image_path in-place")
     parser.add_argument("--pad-left", type=float, default=0.0, help="Left pad fraction (for --pad-apply 1)")
@@ -1676,6 +1832,7 @@ def main() -> int:
                 angle_source=args.angle_source,
                 is_negative=is_neg,
                 film_format=args.film_format,
+                border_model_path=args.border_model_path,
             )
             raw_gray = det.pop("_raw_gray", None)
             tone_curve = None

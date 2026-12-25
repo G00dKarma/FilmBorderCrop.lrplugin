@@ -22,7 +22,13 @@ local function refreshStatus(propertyTable)
     if st.hasModel then
         propertyTable.modelStatus = "✓ Установлена ИИ-модель автоповорота (" .. st.modelPath .. ")"
     else
-        propertyTable.modelStatus = "○ ИИ-модель не скачана (~80 МБ, нужна для авто-поворота)"
+        propertyTable.modelStatus = "○ ИИ-модель автоповорота не скачана (~80 МБ)"
+    end
+
+    if st.hasBorderModel then
+        propertyTable.borderModelStatus = "✓ Установлена ИИ-модель рамки (" .. st.borderModelPath .. ")"
+    else
+        propertyTable.borderModelStatus = "○ ИИ-модель рамки скачается автоматически (~8 МБ)"
     end
 
     propertyTable.storageRoot = st.storageRoot or _PLUGIN.path
@@ -67,6 +73,7 @@ local function runInstallTask(propertyTable, includeEngine, includeModel, forceD
         local ok = true
         local err = nil
         local enginePath = nil
+        local borderModelPath = nil
         local modelPath = nil
 
         if includeEngine then
@@ -80,10 +87,19 @@ local function runInstallTask(propertyTable, includeEngine, includeModel, forceD
                 ok = false
                 err = eRes
             end
+            if ok then
+                stageLabel = "Скачивание ИИ-модели рамки (~8 МБ)"
+                local bOk, bRes = Core.installBorderModel(function(msg)
+                    stageLabel = msg
+                end, false)
+                if bOk then
+                    borderModelPath = bRes
+                end
+            end
         end
 
         if ok and includeModel then
-            stageLabel = "Скачивание ИИ-модели (~80 МБ)"
+            stageLabel = "Скачивание ИИ-модели автоповорота (~80 МБ)"
             local mOk, mRes = Core.installModel(function(msg)
                 stageLabel = msg
             end, forceDownload)
@@ -105,7 +121,8 @@ local function runInstallTask(propertyTable, includeEngine, includeModel, forceD
             if showPopup then
                 local lines = { "Установка успешно завершена! Python устанавливать не нужно." }
                 if enginePath then table.insert(lines, "\nДвижок:\n" .. tostring(enginePath)) end
-                if modelPath then table.insert(lines, "\nИИ-модель:\n" .. tostring(modelPath)) end
+                if borderModelPath then table.insert(lines, "\nИИ-модель рамки:\n" .. tostring(borderModelPath)) end
+                if modelPath then table.insert(lines, "\nИИ-модель автоповорота:\n" .. tostring(modelPath)) end
                 LrDialogs.message("Film Border & B&W Lab", table.concat(lines, "\n"), "info")
             end
         else
@@ -166,6 +183,18 @@ return {
 
                 f:row {
                     f:static_text {
+                        title = "ИИ-модель (рамка):",
+                        width = 140,
+                        alignment = "right",
+                    },
+                    f:static_text {
+                        title = bind "borderModelStatus",
+                        width_in_chars = 58,
+                    },
+                },
+
+                f:row {
+                    f:static_text {
                         title = "Папка данных:",
                         width = 140,
                         alignment = "right",
@@ -217,8 +246,9 @@ return {
                             propertyTable.actionLog = "Статус обновлён."
                             LrDialogs.message(
                                 "Film Border & B&W Lab — Статус",
-                                string.format("Движок: %s\n\nИИ-модель: %s",
+                                string.format("Движок: %s\n\nИИ-модель рамки: %s\n\nИИ-модель автоповорота: %s",
                                     st.hasBinary and st.binaryPath or (st.hasVenv and (".venv: " .. st.venvPython) or "не установлен"),
+                                    st.hasBorderModel and st.borderModelPath or "не скачана",
                                     st.hasModel and st.modelPath or "не скачана"
                                 ),
                                 "info"

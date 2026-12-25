@@ -112,10 +112,11 @@ jobs:
 
       - name: Package clean Lightroom plugin zip
         run: |
-          mkdir -p FilmBorderCrop.lrplugin
+          mkdir -p FilmBorderCrop.lrplugin/models
           cp Info.lua FilmBorderCropCore.lua CropDialogAction.lua QuickCropAction.lua PluginInfoProvider.lua \
              film_crop_detector.py setup_env.py install.bat requirements.txt LICENSE README.md README.en.md \
              FilmBorderCrop.lrplugin/
+          cp models/film_border_v1.onnx FilmBorderCrop.lrplugin/models/
           zip -r FilmBorderCrop.lrplugin.zip FilmBorderCrop.lrplugin
 
       - name: Create or update GitHub Release
@@ -125,10 +126,11 @@ jobs:
         run: |
           TAG="${TAG_INPUT:-${GITHUB_REF_NAME}}"
           if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
-            TAG="v2.4.0"
+            TAG="v2.7.0"
           fi
           ASSETS=(
             "FilmBorderCrop.lrplugin.zip"
+            "models/film_border_v1.onnx"
             "artifacts/win-x64/film_crop_detector-win-x64.zip"
           )
           if [ -f "artifacts/macos-universal/film_crop_detector-macos.tar.gz" ]; then

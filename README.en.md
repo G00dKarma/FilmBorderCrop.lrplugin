@@ -27,7 +27,7 @@ An **Adobe Lightroom Classic** plugin that inverts raw B&W negatives, straighten
 ## Features
 
 1. **B&W Negative Inversion with Normal Sliders** (`.CR3`, `.DNG`, `.NEF`, `.ARW`, `TIFF`, `JPG`) — by default automatically exports a cropped, straightened, upright **100% JPEG positive copy** (or **16-bit TIFF**) next to the RAW and stacks it in the catalog so Exposure, Contrast, Highlights, and Shadows all work in their normal direction (in-place `ToneCurvePV2012` without a file copy is also selectable).
-2. **Uniform Film Borders** — detects inner frame edges via RANSAC + gradient peak refinement, leaving equal-width black borders on all 4 sides.
+2. **Uniform Film Borders (Hybrid AI + Sub-Pixel RANSAC)** — a built-in lightweight ONNX model (`film_border_v1.onnx`, 8.3 MB) segments the photographic frame from the film rebate and rejects dark-shadow false cuts, while sub-pixel RANSAC snaps precisely to the physical border edge with zero white bleed.
 3. **Auto Negative Format Detection**:
    - **35mm** — free aspect ratio (`CropConstrainAspectRatio = false`), stepping outward independently from each edge;
    - **120 (6×6)** — always outputs a strict `1:1` square (even if one edge has bright highlights touching the border).
@@ -40,7 +40,7 @@ An **Adobe Lightroom Classic** plugin that inverts raw B&W negatives, straighten
 
 ### Requirements
 - **Adobe Lightroom Classic** (Windows or macOS).
-- Everything else (**standalone processing binary** and **ONNX auto-rotation model**) is **automatically downloaded by the plugin** on installation in **Plug-in Manager** or on first run.
+- Everything else (**standalone processing binary**, **ONNX border model `film_border_v1.onnx`** (~8 MB), and **ONNX auto-rotation model**) is **automatically downloaded by the plugin** on installation in **Plug-in Manager** or on first run.
 
 ### Steps
 1. Download **`FilmBorderCrop.lrplugin.zip`** from [GitHub Releases](https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest) (or download this repository as `FilmBorderCrop.lrplugin`).
