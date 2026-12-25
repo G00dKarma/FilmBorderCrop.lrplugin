@@ -23,6 +23,7 @@ function Core.getDefaultPrefs()
     if prefs.bwBrightness == nil then prefs.bwBrightness = 0 end
     if prefs.autoRotate == nil then prefs.autoRotate = true end
     if prefs.outputMode == nil then prefs.outputMode = "jpeg_positive" end
+    if prefs.padBorder == nil then prefs.padBorder = false end
     if prefs.debugMode == nil then prefs.debugMode = false end
     if prefs.pythonPath == nil then prefs.pythonPath = "" end
     return prefs
@@ -552,7 +553,32 @@ local function uniqueDestPath(dirPath, baseName, ext)
     return LrPathUtils.child(dirPath, string.format("%s_pos_%d.%s", baseName, math.floor(os.clock() * 1000), ext))
 end
 
-local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx)
+local function buildPadCommand(runner, exportedPath, padInfo)
+    local execPrefix
+    if runner.mode == "binary" then
+        execPrefix = string.format('"%s"', runner.exe)
+    else
+        execPrefix = string.format('"%s" "%s"', runner.exe, runner.script)
+    end
+    local args = string.format(
+        '%s "%s" --pad-apply 1 --pad-left %.6f --pad-top %.6f --pad-right %.6f --pad-bottom %.6f --pad-gray %.2f --pad-noise %.2f --pad-square %d',
+        execPrefix,
+        exportedPath,
+        padInfo.left or 0.0,
+        padInfo.top or 0.0,
+        padInfo.right or 0.0,
+        padInfo.bottom or 0.0,
+        padInfo.gray or 10.0,
+        padInfo.noise or 1.8,
+        padInfo.square and 1 or 0
+    )
+    if WIN_ENV then
+        return '"' .. args .. '"'
+    end
+    return args
+end
+
+local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx, runner, padInfo)
     local origPath = photo:getRawMetadata("path")
     if not origPath or origPath == "" then
         return nil, nil, "не удалось определить путь исходного файла"
@@ -606,6 +632,15 @@ local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateC
     if not exportedPath or not LrFileUtils.exists(exportedPath) then
         LrFileUtils.delete(stageDir)
         return nil, nil, errMsg or "экспорт позитивной копии не удался"
+    end
+
+    if padInfo and runner and ((padInfo.left or 0) > 0 or (padInfo.top or 0) > 0 or (padInfo.right or 0) > 0 or (padInfo.bottom or 0) > 0) then
+        local padCmd = buildPadCommand(runner, exportedPath, padInfo)
+        local padExit = LrTasks.execute(padCmd)
+        if padExit ~= 0 then
+            LrFileUtils.delete(stageDir)
+            return nil, nil, "ошибка дорисовки недостающей рамки (код " .. tostring(padExit) .. ")"
+        end
     end
 
     local destPath = uniqueDestPath(sourceDir, baseName, ext)
@@ -674,7 +709,7 @@ local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedF
     end
 
     local args = string.format(
-        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s',
+        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --pad-border %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s',
         execPrefix,
         jpgPath,
         opts.borderMode,
@@ -688,6 +723,7 @@ local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedF
         opts.bwContrast or "natural",
         tonumber(opts.bwBrightness) or 0.0,
         opts.autoRotate and 1 or 0,
+        opts.padBorder and 1 or 0,
         isInvertedFlag,
         ori,
         kvPath,
@@ -935,12 +971,33 @@ function Core.runOnSelection(opts)
                         end
 
                         if writeRes == "executed" then
-                            local makePositiveCopy = (convertedNow or alreadyInverted)
+                            local padL = tonumber(kv.pad_left_frac) or 0.0
+                            local padT = tonumber(kv.pad_top_frac) or 0.0
+                            local padR = tonumber(kv.pad_right_frac) or 0.0
+                            local padB = tonumber(kv.pad_bottom_frac) or 0.0
+                            local needsPad = opts.padBorder and (padL > 0 or padT > 0 or padR > 0 or padB > 0)
+
+                            local makePositiveCopy = (
+                                (convertedNow or alreadyInverted)
                                 and (opts.outputMode == "jpeg_positive" or opts.outputMode == "tiff_positive")
+                            ) or needsPad
+
                             if makePositiveCopy then
-                                progress:setCaption(string.format("%d / %d: экспорт позитива (%s)...", idx, #photos, name))
+                                local padInfo = nil
+                                if needsPad then
+                                    padInfo = {
+                                        left = padL,
+                                        top = padT,
+                                        right = padR,
+                                        bottom = padB,
+                                        gray = tonumber(kv.pad_gray) or 10.0,
+                                        noise = tonumber(kv.pad_noise) or 1.8,
+                                        square = (kv.applied_format == "120"),
+                                    }
+                                end
+                                progress:setCaption(string.format("%d / %d: экспорт%s (%s)...", idx, #photos, needsPad and " + рамка" or " позитива", name))
                                 local newPhoto, _, posErr = exportAndImportPositiveCopy(
-                                    catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx
+                                    catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx, runner, padInfo
                                 )
                                 if newPhoto then
                                     table.insert(createdPhotos, newPhoto)

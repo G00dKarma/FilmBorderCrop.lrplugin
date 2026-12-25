@@ -23,7 +23,8 @@ def _sample_edge_points(
     side: str,
     dark_thresh: float,
     max_scan_frac: float = 0.42,
-    num_slices: int = 56,
+    num_slices: int = 96,
+    strict: bool = True,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sample candidate inner-border transition points along one side.
 
@@ -89,10 +90,13 @@ def _sample_edge_points(
                 sustained = prof_s[s:win_end]
                 bright_frac = float(np.mean(sustained > dark_thresh))
                 behind = prof_s[max(0, s - min(dark_run, 6)) : s]
+                min_b_frac = 0.55 if strict else 0.42
+                min_mean_d = 4.0 if strict else 2.0
+                min_max_d = 10.0 if strict else 5.0
                 if (
-                    bright_frac >= 0.55
-                    and float(ahead.mean()) > dark_thresh + 4.0
-                    and float(ahead.max()) > dark_thresh + 10.0
+                    bright_frac >= min_b_frac
+                    and float(ahead.mean()) > dark_thresh + min_mean_d
+                    and float(ahead.max()) > dark_thresh + min_max_d
                 ):
                     grad = float(ahead[:4].mean() - behind.mean())
                     # Refine edge position to the physical steepest dark->bright step
@@ -424,18 +428,27 @@ def detect_film_frame(
         slope, intercept, inliers = _ransac_line(u, s, max_slope=max_slope, tol_px=tol_px)
         inlier_count = int(inliers.sum())
 
-        # Sensitive low-contrast fallback for washed-out high-key / low-key edges
-        if inlier_count < 14:
+        # Sensitive low-contrast / glint fallback for dark low-key frames with partial highlights along edges
+        if inlier_count < 22:
             low_thresh = max(4.0, black_floor + max(6.0, 0.45 * (dark_thresh - black_floor)))
             if low_thresh < dark_thresh - 2.0:
-                u2, s2, st2 = _sample_edge_points(gray, side, low_thresh)
+                u2, s2, st2 = _sample_edge_points(gray, side, low_thresh, strict=True)
                 sl2, ic2, inl2 = _ransac_line(u2, s2, max_slope=max_slope, tol_px=tol_px)
                 if int(inl2.sum()) > inlier_count:
                     u, s, strengths, slope, intercept, inliers = u2, s2, st2, sl2, ic2, inl2
                     inlier_count = int(inliers.sum())
 
+        # Relaxed glint scan ("просветы" in 2-3 places on very dark scans)
+        if inlier_count < 16:
+            glint_thresh = max(6.0, min(dark_thresh, black_floor + 12.0))
+            ug, sg, stg = _sample_edge_points(gray, side, glint_thresh, strict=False)
+            slg, icg, inlg = _ransac_line(ug, sg, max_slope=max_slope, tol_px=tol_px)
+            if int(inlg.sum()) > inlier_count:
+                u, s, strengths, slope, intercept, inliers = ug, sg, stg, slg, icg, inlg
+                inlier_count = int(inliers.sum())
+
         # Lifted-black matte border fallback when one side's outer border is >= dark_thresh (e.g. 34..65)
-        if inlier_count < 20:
+        if inlier_count < 30:
             st_px = side_strips[side]
             side_floor = float(np.percentile(st_px, 25))
             side_iqr = float(np.percentile(st_px, 75) - np.percentile(st_px, 15))
@@ -453,14 +466,14 @@ def detect_film_frame(
                     inl3_cnt = int(inl3.sum())
                     # Accept lifted-threshold fit when it improves inliers and sits closer to perimeter
                     if inl3_cnt > inlier_count and (
-                        inlier_count < 8
+                        inlier_count < 12
                         or float(np.median(s3[inl3])) <= float(np.median(s[inliers])) + 4.0
                     ):
                         u, s, strengths, slope, intercept, inliers = u3, s3, st3, sl3, ic3, inl3
                         inlier_count = inl3_cnt
 
         sides_data[side] = (u, s, strengths, slope, intercept, inliers)
-        if inlier_count >= 6:
+        if inlier_count >= 8:
             # Convert each side's slope into clockwise frame tilt angle (degrees):
             # - top: s = y, u = x => dy/dx = slope => tilt = +atan(slope)
             # - bottom: s = h - 1 - y, u = x => dy/dx = -slope => tilt = +atan(-slope)
@@ -552,9 +565,31 @@ def detect_film_frame(
     }
 
     strong_sides = {
-        k: (inliers_map[k] >= 14 and scores_map[k] >= 25.0)
+        k: (inliers_map[k] >= 24 and scores_map[k] >= 25.0)
         for k in ("top", "bottom", "left", "right")
     }
+    # Glint rescue for dark low-key photos: if no side reached full score>=25, promote
+    # sides that have clean near-perimeter collinear glints when outer strips are dark rebate.
+    outer_dark_cnt = sum(
+        1
+        for st_p in side_strips.values()
+        if float(np.median(st_p)) <= 50.0 and float(np.std(st_p)) <= 22.0
+    )
+    if not any(strong_sides.values()) and outer_dark_cnt >= 2:
+        glint_sides = {
+            k: (
+                inliers_map[k] >= 12
+                and scores_map[k] >= 4.0
+                and side_candidates.get(k, {}).get("rms_px", 99.0) <= 2.3
+                and margins_map[k] <= 0.08
+            )
+            for k in ("top", "bottom", "left", "right")
+        }
+        if sum(1 for v in glint_sides.values() if v) >= 2 or (
+            outer_dark_cnt >= 3 and any(inliers_map[k] >= 20 and glint_sides[k] for k in glint_sides)
+        ):
+            strong_sides = glint_sides
+
     strong_perimeter = [
         k for k in ("top", "bottom", "left", "right")
         if strong_sides[k] and margins_map[k] <= 0.055
@@ -824,7 +859,7 @@ def detect_film_frame(
     border_right = max(0.0, _avail_rebate("right", -tan_t, x_right_0, True, y_span_lo, y_span_hi) * cos_t)
 
     total_inliers = n_top + n_bot + n_left + n_right
-    confidence = min(1.0, total_inliers / (56.0 * 4.0 * 0.75))
+    confidence = min(1.0, total_inliers / (96.0 * 4.0 * 0.75))
 
     # Guard against full-bleed borderless photos being mistakenly cropped at internal shadows
     edge_px = max(2, min(8, int(min(h, w) * 0.01)))
@@ -841,8 +876,24 @@ def detect_film_frame(
     )
     max_inliers = max(n_top, n_bot, n_left, n_right)
     best_score = max(sc_top, sc_bot, sc_left, sc_right)
-    has_strong_anchor = (max_inliers >= 16 and best_score >= 25.0)
+    has_strong_anchor = (max_inliers >= 24 and best_score >= 25.0) or any(strong_sides.values())
     has_border = bool((is_negative or dark_flat_sides >= 2) and has_strong_anchor)
+
+    # Sample clean outer film rebate tone & grain for optional missing-border padding
+    border_px_samples: list[np.ndarray] = []
+    for k_side, avail_val in (("top", border_top), ("bottom", border_bot), ("left", border_left), ("right", border_right)):
+        if avail_val >= 4.0:
+            st_p = side_strips[k_side]
+            valid_p = st_p[st_p <= rebate_limit]
+            if len(valid_p) >= 20:
+                border_px_samples.append(valid_p)
+    if border_px_samples:
+        all_b = np.concatenate(border_px_samples)
+        border_gray = float(np.clip(np.median(all_b), 3.0, 40.0))
+        border_noise = float(np.clip(np.std(all_b), 0.6, 4.0))
+    else:
+        border_gray = 10.0
+        border_noise = 1.8
 
     return {
         "width": w_orig,
@@ -866,6 +917,8 @@ def detect_film_frame(
         "has_border": has_border,
         "is_negative": is_negative,
         "film_base": round(film_base, 2),
+        "border_gray": round(border_gray, 2),
+        "border_noise": round(border_noise, 2),
         "_raw_gray": raw_gray,
         "_inv_gray": gray,
         "_scale": scale,
@@ -879,6 +932,7 @@ def compute_crop_with_even_border(
     straighten: bool = True,
     orientation: str = "AB",
     film_format: str = "auto",
+    pad_border: bool = False,
 ) -> dict[str, Any]:
     """Compute visual & Lightroom AB-space crop coordinates with equal borders."""
     w = float(det["width"])
@@ -940,14 +994,20 @@ def compute_crop_with_even_border(
         # Inset ~0.25% past the detected frame boundary so zero black rebate remains
         border_px = -max(1.5, min(short_side * 0.05, short_side * 0.0025))
     elif border_mode == "match_min":
-        # Keep the narrowest existing clean film border
-        border_px = max(0.0, min_avail)
+        if pad_border:
+            pos_b = [float(v) for v in borders.values() if float(v) >= 3.0]
+            border_px = float(np.median(pos_b)) if pos_b else short_side * (border_pct / 100.0)
+        else:
+            border_px = max(0.0, min_avail)
     else:
         border_px = short_side * (border_pct / 100.0)
-        if min_avail > 0.0:
-            border_px = min(border_px, min_avail)
-        elif min_avail == 0.0 and any(v > 0.0 for v in borders.values()):
-            border_px = 0.0
+        if not pad_border:
+            if min_avail > 0.0:
+                border_px = min(border_px, min_avail)
+            elif min_avail == 0.0 and any(v > 0.0 for v in borders.values()):
+                border_px = 0.0
+
+    desired_border_px = float(border_px)
 
     # Clamp border_px so the crop rectangle never exceeds the tilted image bounds
     rad = math.radians(tilt)
@@ -1028,22 +1088,103 @@ def compute_crop_with_even_border(
     c_rot_x = w / 2.0 + dx_c * math.cos(rad) + dy_c * math.sin(rad)
     c_rot_y = h / 2.0 - dx_c * math.sin(rad) + dy_c * math.cos(rad)
 
-    vis_left = float(np.clip((c_rot_x - hw) / w, 0.0, 1.0))
-    vis_right = float(np.clip((c_rot_x + hw) / w, 0.0, 1.0))
-    vis_top = float(np.clip((c_rot_y - hh) / h, 0.0, 1.0))
-    vis_bottom = float(np.clip((c_rot_y + hh) / h, 0.0, 1.0))
+    pad_unrot_px = {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}
 
-    if applied_format == "120":
-        # Guarantee exact 1:1 pixel aspect ratio even if clipping touched an edge
-        box_w = (vis_right - vis_left) * w
-        box_h = (vis_bottom - vis_top) * h
-        sq = min(box_w, box_h)
-        mid_x = 0.5 * (vis_left + vis_right) * w
-        mid_y = 0.5 * (vis_top + vis_bottom) * h
-        vis_left = float(np.clip((mid_x - sq / 2.0) / w, 0.0, 1.0))
-        vis_right = float(np.clip((mid_x + sq / 2.0) / w, 0.0, 1.0))
-        vis_top = float(np.clip((mid_y - sq / 2.0) / h, 0.0, 1.0))
-        vis_bottom = float(np.clip((mid_y + sq / 2.0) / h, 0.0, 1.0))
+    if pad_border and border_mode in ("fixed", "match_min") and desired_border_px > 0.5:
+        target_b = desired_border_px
+        base_hw = (long_side / 2.0) if applied_format == "120" else (fw_eff / 2.0)
+        base_hh = (long_side / 2.0) if applied_format == "120" else (fh_eff / 2.0)
+
+        # Keep whatever genuine clean border exists on each side up to target_b,
+        # clamping independently against tilted image bounds and outer film holder.
+        kept = {
+            "left": min(target_b, max(0.0, float(borders["left"]))),
+            "right": min(target_b, max(0.0, float(borders["right"]))),
+            "top": min(target_b, max(0.0, float(borders["top"]))),
+            "bottom": min(target_b, max(0.0, float(borders["bottom"]))),
+        }
+
+        cos_t = math.cos(rad)
+        sin_t = math.sin(rad)
+        gh, gw = inv_gray.shape if inv_gray is not None else (0, 0)
+        rebate_ceil = float(det.get("dark_thresh", 25.0)) + 14.0
+
+        def _side_fits(s_name: str, val: float) -> bool:
+            if s_name == "left":
+                lx_const, u0, u1, is_x = -(base_hw + val), -base_hh, base_hh, True
+                if c_rot_x + lx_const < 0.0:
+                    return False
+            elif s_name == "right":
+                lx_const, u0, u1, is_x = (base_hw + val), -base_hh, base_hh, True
+                if c_rot_x + lx_const > w:
+                    return False
+            elif s_name == "top":
+                ly_const, u0, u1, is_x = -(base_hh + val), -base_hw, base_hw, False
+                if c_rot_y + ly_const < 0.0:
+                    return False
+            else:
+                ly_const, u0, u1, is_x = (base_hh + val), -base_hw, base_hw, False
+                if c_rot_y + ly_const > h:
+                    return False
+
+            ts = np.linspace(u0, u1, 24)
+            bad = 0
+            for t in ts:
+                lx = lx_const if is_x else float(t)
+                ly = float(t) if is_x else ly_const
+                ox = cx + lx * cos_t - ly * sin_t
+                oy = cy + lx * sin_t + ly * cos_t
+                if ox < 0.0 or ox >= w or oy < 0.0 or oy >= h:
+                    return False
+                if inv_gray is not None and val > 1.0:
+                    ix, iy = int(round(ox * g_scale)), int(round(oy * g_scale))
+                    if ix < 0 or ix >= gw or iy < 0 or iy >= gh:
+                        return False
+                    if float(inv_gray[iy, ix]) > rebate_ceil:
+                        bad += 1
+                        if bad >= 3:
+                            return False
+            return True
+
+        for s_name in ("left", "right", "top", "bottom"):
+            while kept[s_name] > 0.5 and not _side_fits(s_name, kept[s_name]):
+                kept[s_name] = max(0.0, kept[s_name] - 1.0)
+
+        vis_left = float(np.clip((c_rot_x - (base_hw + kept["left"])) / w, 0.0, 1.0))
+        vis_right = float(np.clip((c_rot_x + (base_hw + kept["right"])) / w, 0.0, 1.0))
+        vis_top = float(np.clip((c_rot_y - (base_hh + kept["top"])) / h, 0.0, 1.0))
+        vis_bottom = float(np.clip((c_rot_y + (base_hh + kept["bottom"])) / h, 0.0, 1.0))
+
+        # Recompute actual kept pixels after any [0..1] clamp so target + pad stays exact
+        kept_l_act = max(0.0, (c_rot_x - vis_left * w) - base_hw)
+        kept_r_act = max(0.0, (vis_right * w - c_rot_x) - base_hw)
+        kept_t_act = max(0.0, (c_rot_y - vis_top * h) - base_hh)
+        kept_b_act = max(0.0, (vis_bottom * h - c_rot_y) - base_hh)
+
+        pad_unrot_px = {
+            "left": round(max(0.0, target_b - kept_l_act), 2),
+            "right": round(max(0.0, target_b - kept_r_act), 2),
+            "top": round(max(0.0, target_b - kept_t_act), 2),
+            "bottom": round(max(0.0, target_b - kept_b_act), 2),
+        }
+        border_px = target_b
+    else:
+        vis_left = float(np.clip((c_rot_x - hw) / w, 0.0, 1.0))
+        vis_right = float(np.clip((c_rot_x + hw) / w, 0.0, 1.0))
+        vis_top = float(np.clip((c_rot_y - hh) / h, 0.0, 1.0))
+        vis_bottom = float(np.clip((c_rot_y + hh) / h, 0.0, 1.0))
+
+        if applied_format == "120":
+            # Guarantee exact 1:1 pixel aspect ratio even if clipping touched an edge
+            box_w = (vis_right - vis_left) * w
+            box_h = (vis_bottom - vis_top) * h
+            sq = min(box_w, box_h)
+            mid_x = 0.5 * (vis_left + vis_right) * w
+            mid_y = 0.5 * (vis_top + vis_bottom) * h
+            vis_left = float(np.clip((mid_x - sq / 2.0) / w, 0.0, 1.0))
+            vis_right = float(np.clip((mid_x + sq / 2.0) / w, 0.0, 1.0))
+            vis_top = float(np.clip((mid_y - sq / 2.0) / h, 0.0, 1.0))
+            vis_bottom = float(np.clip((mid_y + sq / 2.0) / h, 0.0, 1.0))
 
     # Lightroom CropAngle rotates the crop rectangle:
     # positive (+) = clockwise crop rectangle rotation (levels a clockwise-tilted frame).
@@ -1057,6 +1198,7 @@ def compute_crop_with_even_border(
 
     return {
         "apply_crop_box": True,
+        "pad_unrot_px": pad_unrot_px,
         "border_px": round(border_px, 2),
         "frame_aspect": round(frame_aspect, 3),
         "detected_format": detected_format,
@@ -1289,6 +1431,115 @@ def _save_debug_images(
         out_cropped.save(render_out, quality=95)
 
 
+def _compute_rotated_pad_fracs(
+    det: dict[str, Any], crop_info: dict[str, Any], rotate_cw: int
+) -> dict[str, float]:
+    """Convert unrotated padding pixel counts into normalized upright export fractions."""
+    pu = crop_info.get("pad_unrot_px") or {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}
+    pl, pt, pr, pb = float(pu["left"]), float(pu["top"]), float(pu["right"]), float(pu["bottom"])
+    if max(pl, pt, pr, pb) <= 0.5:
+        return {
+            "pad_left_frac": 0.0,
+            "pad_top_frac": 0.0,
+            "pad_right_frac": 0.0,
+            "pad_bottom_frac": 0.0,
+        }
+
+    w = float(det["width"])
+    h = float(det["height"])
+    cv = crop_info["crop_visual"]
+    box_w = max(1.0, (float(cv["CropRight"]) - float(cv["CropLeft"])) * w)
+    box_h = max(1.0, (float(cv["CropBottom"]) - float(cv["CropTop"])) * h)
+
+    deg = ((int(rotate_cw) % 360) + 360) % 360
+    if deg == 90:
+        rl, rt, rr, rb = pb, pl, pt, pr
+        rw, rh = box_h, box_w
+    elif deg == 180:
+        rl, rt, rr, rb = pr, pb, pl, pt
+        rw, rh = box_w, box_h
+    elif deg == 270:
+        rl, rt, rr, rb = pt, pr, pb, pl
+        rw, rh = box_h, box_w
+    else:
+        rl, rt, rr, rb = pl, pt, pr, pb
+        rw, rh = box_w, box_h
+
+    return {
+        "pad_left_frac": round(rl / rw, 6),
+        "pad_top_frac": round(rt / rh, 6),
+        "pad_right_frac": round(rr / rw, 6),
+        "pad_bottom_frac": round(rb / rh, 6),
+    }
+
+
+def _apply_film_border_padding(
+    img_path: Path,
+    left_frac: float,
+    top_frac: float,
+    right_frac: float,
+    bottom_frac: float,
+    pad_gray: float = 10.0,
+    pad_noise: float = 1.8,
+    force_square: bool = False,
+) -> tuple[int, int]:
+    """Paint synthetic dark film border pixels around an exported image in-place."""
+    with Image.open(img_path) as im:
+        exif_bytes = im.info.get("exif")
+        icc_profile = im.info.get("icc_profile")
+        orig_mode = im.mode
+        work = im.convert("RGB") if orig_mode != "RGB" else im.copy()
+
+    w, h = work.size
+    pl = max(0, int(round(w * max(0.0, left_frac))))
+    pr = max(0, int(round(w * max(0.0, right_frac))))
+    pt = max(0, int(round(h * max(0.0, top_frac))))
+    pb = max(0, int(round(h * max(0.0, bottom_frac))))
+
+    out_w = w + pl + pr
+    out_h = h + pt + pb
+    if force_square and out_w != out_h:
+        # Adjust smaller side evenly by <=2px rounding delta so 120 stays 1:1 exact
+        diff = abs(out_w - out_h)
+        if out_w < out_h:
+            add_l = diff // 2
+            pl += add_l
+            pr += diff - add_l
+            out_w = w + pl + pr
+        else:
+            add_t = diff // 2
+            pt += add_t
+            pb += diff - add_t
+            out_h = h + pt + pb
+
+    rng = np.random.default_rng(42)
+    base_noise = rng.normal(float(pad_gray), float(max(0.2, pad_noise)), size=(out_h, out_w))
+    base_u8 = np.clip(np.rint(base_noise), 0, 255).astype(np.uint8)
+    canvas = np.repeat(base_u8[:, :, None], 3, axis=2)
+
+    src_arr = np.asarray(work, dtype=np.uint8)
+    canvas[pt : pt + h, pl : pl + w, :] = src_arr
+
+    out_im = Image.fromarray(canvas, mode="RGB")
+    if orig_mode == "L":
+        out_im = out_im.convert("L")
+
+    save_kwargs: dict[str, Any] = {}
+    if exif_bytes:
+        save_kwargs["exif"] = exif_bytes
+    if icc_profile:
+        save_kwargs["icc_profile"] = icc_profile
+    ext = img_path.suffix.lower()
+    if ext in (".jpg", ".jpeg"):
+        save_kwargs["quality"] = 98
+        save_kwargs["subsampling"] = 0
+    elif ext in (".tif", ".tiff"):
+        save_kwargs["compression"] = "tiff_adobe_deflate"
+
+    out_im.save(img_path, **save_kwargs)
+    return out_w, out_h
+
+
 def _write_kv_file(path: str, data: dict[str, Any]) -> None:
     """Write flat key=value output for simple, dependency-free Lua parsing."""
     lines: list[str] = []
@@ -1308,6 +1559,12 @@ def _write_kv_file(path: str, data: dict[str, Any]) -> None:
         lines.append(f"is_negative={1 if data.get('is_negative') else 0}")
         lines.append(f"rotate_cw={int(data.get('rotate_cw', 0))}")
         lines.append(f"rotate_conf={data.get('rotate_conf', 0.0)}")
+        lines.append(f"pad_left_frac={data.get('pad_left_frac', 0.0)}")
+        lines.append(f"pad_top_frac={data.get('pad_top_frac', 0.0)}")
+        lines.append(f"pad_right_frac={data.get('pad_right_frac', 0.0)}")
+        lines.append(f"pad_bottom_frac={data.get('pad_bottom_frac', 0.0)}")
+        lines.append(f"pad_gray={data.get('border_gray', 10.0)}")
+        lines.append(f"pad_noise={data.get('border_noise', 1.8)}")
         if data.get("tone_curve"):
             lines.append("ToneCurvePV2012=" + ",".join(str(v) for v in data["tone_curve"]))
         lines.append(f"confidence={data['confidence']}")
@@ -1356,12 +1613,41 @@ def main() -> int:
     parser.add_argument("--is-inverted", type=int, default=-1, help="Hint from LrC: 1=already positive, 0=raw negative, -1=auto")
     parser.add_argument("--orientation", default="AB", help="Lightroom Develop orientation code")
     parser.add_argument("--model-path", default=None, help="Optional explicit path to orientation ONNX model")
+    parser.add_argument("--pad-border", type=int, default=0, help="1 to compute border padding fractions for missing sides")
+    parser.add_argument("--pad-apply", type=int, default=0, help="1 to paint padding onto image_path in-place")
+    parser.add_argument("--pad-left", type=float, default=0.0, help="Left pad fraction (for --pad-apply 1)")
+    parser.add_argument("--pad-top", type=float, default=0.0, help="Top pad fraction (for --pad-apply 1)")
+    parser.add_argument("--pad-right", type=float, default=0.0, help="Right pad fraction (for --pad-apply 1)")
+    parser.add_argument("--pad-bottom", type=float, default=0.0, help="Bottom pad fraction (for --pad-apply 1)")
+    parser.add_argument("--pad-gray", type=float, default=10.0, help="Film border gray brightness (0..255)")
+    parser.add_argument("--pad-noise", type=float, default=1.8, help="Film border grain std")
+    parser.add_argument("--pad-square", type=int, default=0, help="1 to enforce exact 1:1 output after padding")
     parser.add_argument("--out-kv", default=None, help="Optional path to write key=value output")
     parser.add_argument("--debug-out", default=None, help="Optional path for debug overlay JPEG")
     parser.add_argument("--render-out", default=None, help="Optional path for cropped preview JPEG")
     args = parser.parse_args()
 
     img_path = Path(args.image_path)
+    if args.pad_apply:
+        if not img_path.is_file():
+            return 1
+        try:
+            ow, oh = _apply_film_border_padding(
+                img_path,
+                left_frac=args.pad_left,
+                top_frac=args.pad_top,
+                right_frac=args.pad_right,
+                bottom_frac=args.pad_bottom,
+                pad_gray=args.pad_gray,
+                pad_noise=args.pad_noise,
+                force_square=bool(args.pad_square),
+            )
+            print(json.dumps({"ok": True, "padded_w": ow, "padded_h": oh}))
+            return 0
+        except Exception as exc:
+            print(json.dumps({"ok": False, "error": str(exc)}))
+            return 1
+
     if not img_path.is_file():
         err_res = {"ok": False, "error": f"File not found: {img_path}"}
         if args.out_kv:
@@ -1409,6 +1695,7 @@ def main() -> int:
                 straighten=bool(args.straighten),
                 orientation=args.orientation,
                 film_format=args.film_format,
+                pad_border=bool(args.pad_border),
             )
             det.pop("_inv_gray", None)
             det.pop("_scale", None)
@@ -1421,6 +1708,8 @@ def main() -> int:
                     min_conf=args.auto_rotate_min_conf,
                     model_path=args.model_path,
                 )
+
+            pad_fracs = _compute_rotated_pad_fracs(det, crop_info, rotate_cw) if args.pad_border else {}
 
             if args.debug_out or args.render_out:
                 _save_debug_images(
@@ -1439,7 +1728,7 @@ def main() -> int:
         print(json.dumps(err_res))
         return 1
 
-    result = {"ok": True, **det, **crop_info, "rotate_cw": rotate_cw, "rotate_conf": rotate_conf}
+    result = {"ok": True, **det, **crop_info, **pad_fracs, "rotate_cw": rotate_cw, "rotate_conf": rotate_conf}
     if tone_curve:
         result["tone_curve"] = tone_curve
     if args.out_kv:

@@ -14,6 +14,7 @@ Core.runOnSelection({
     bwBrightness = prefs.bwBrightness,
     autoRotate = prefs.autoRotate,
     outputMode = prefs.outputMode,
+    padBorder = prefs.padBorder,
     debugMode = prefs.debugMode,
     pythonPath = prefs.pythonPath,
 })

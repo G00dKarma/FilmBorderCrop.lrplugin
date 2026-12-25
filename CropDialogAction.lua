@@ -21,6 +21,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
     props.bwBrightness = prefs.bwBrightness
     props.autoRotate = prefs.autoRotate
     props.outputMode = prefs.outputMode
+    props.padBorder = prefs.padBorder
     props.debugMode = prefs.debugMode
     props.pythonPath = prefs.pythonPath
 
@@ -204,6 +205,22 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
 
         f:row {
             f:static_text {
+                title = "Недостающая рамка:",
+                width = 170,
+                alignment = "right",
+            },
+            f:checkbox {
+                title = "Дорисовывать чёрную рамку в таком же размере, если края не хватает",
+                value = bind "padBorder",
+                enabled = bind {
+                    key = "borderMode",
+                    transform = function(v) return v == "fixed" or v == "match_min" end,
+                },
+            },
+        },
+
+        f:row {
+            f:static_text {
                 title = "Выравнивание наклона:",
                 width = 170,
                 alignment = "right",
@@ -331,6 +348,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
         prefs.bwBrightness = props.bwBrightness
         prefs.autoRotate = props.autoRotate
         prefs.outputMode = props.outputMode
+        prefs.padBorder = props.padBorder
         prefs.debugMode = props.debugMode
         prefs.pythonPath = props.pythonPath
 
@@ -347,6 +365,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
             bwBrightness = props.bwBrightness,
             autoRotate = props.autoRotate,
             outputMode = props.outputMode,
+            padBorder = props.padBorder,
             debugMode = props.debugMode,
             pythonPath = props.pythonPath,
         })
