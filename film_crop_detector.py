@@ -352,6 +352,7 @@ def detect_film_frame(
     threshold_offset: float = 0.0,
     angle_source: str = "best",
     is_negative: bool = False,
+    film_format: str = "auto",
 ) -> dict[str, Any]:
     """Detect the inner photographic rectangle and tilt angle in visual coordinates."""
     gray_img = img.convert("L")
@@ -528,88 +529,203 @@ def detect_film_frame(
     x_left_0 = c_left
     x_right_0 = (w - 1.0) - c_right
 
-    # Guard against dark subjects touching an edge causing deep false crops when
-    # strong perimeter edges already establish the film boundary.
     sc_top = side_candidates.get("top", {}).get("score", 0.0)
     sc_bot = side_candidates.get("bottom", {}).get("score", 0.0)
     sc_left = side_candidates.get("left", {}).get("score", 0.0)
     sc_right = side_candidates.get("right", {}).get("score", 0.0)
     scores_map = {"top": sc_top, "bottom": sc_bot, "left": sc_left, "right": sc_right}
     inliers_map = {"top": n_top, "bottom": n_bot, "left": n_left, "right": n_right}
+
+    # Mid-edge coordinates (accounts for tilted frame center at w/2 or h/2)
+    mid_x = 0.5 * (w - 1.0)
+    mid_y = 0.5 * (h - 1.0)
+    y_top_mid = y_top_0 + tan_t * mid_x
+    y_bot_mid = y_bot_0 + tan_t * mid_x
+    x_left_mid = x_left_0 - tan_t * mid_y
+    x_right_mid = x_right_0 - tan_t * mid_y
+
     margins_map = {
-        "top": y_top_0 / max(1.0, float(h)),
-        "bottom": ((h - 1.0) - y_bot_0) / max(1.0, float(h)),
-        "left": x_left_0 / max(1.0, float(w)),
-        "right": ((w - 1.0) - x_right_0) / max(1.0, float(w)),
+        "top": y_top_mid / max(1.0, float(h)),
+        "bottom": ((h - 1.0) - y_bot_mid) / max(1.0, float(h)),
+        "left": x_left_mid / max(1.0, float(w)),
+        "right": ((w - 1.0) - x_right_mid) / max(1.0, float(w)),
     }
 
+    strong_sides = {
+        k: (inliers_map[k] >= 14 and scores_map[k] >= 25.0)
+        for k in ("top", "bottom", "left", "right")
+    }
     strong_perimeter = [
         k for k in ("top", "bottom", "left", "right")
-        if inliers_map[k] >= 16 and scores_map[k] >= 28.0 and margins_map[k] <= 0.055
+        if strong_sides[k] and margins_map[k] <= 0.055
     ]
 
+    # Mark implausible deep shadow jumps as weak so symmetry / known format proportions restore them
     img_aspect = max(w_orig, h_orig) / max(1.0, float(min(w_orig, h_orig)))
+    use_detected = dict(strong_sides)
     if img_aspect <= 1.12 and strong_perimeter:
-        # Square 120 canvas: clamp weak / deeply-intruding sides using symmetric strong border
-        # depth (unless 2 opposite sides are both strong and inset as a holder).
-        perim_est = float(np.median([margins_map[k] for k in strong_perimeter]))
+        max_p_sc = max(scores_map[s] for s in strong_perimeter)
         for k in ("top", "bottom", "left", "right"):
-            weak_or_implausible = (
-                (inliers_map[k] < 16 or scores_map[k] < 28.0)
-                or (margins_map[k] > 0.085 and scores_map[k] < 0.45 * max(scores_map[s] for s in strong_perimeter))
+            if (
+                not strong_sides[k]
+                or (margins_map[k] > 0.085 and scores_map[k] < 0.45 * max_p_sc)
                 or (len(strong_perimeter) >= 2 and margins_map[k] > 0.12)
-            )
-            if weak_or_implausible:
-                if k == "top":
-                    y_top_0 = perim_est * h
-                elif k == "bottom":
-                    y_bot_0 = (h - 1.0) - perim_est * h
-                elif k == "left":
-                    x_left_0 = perim_est * w
-                else:
-                    x_right_0 = (w - 1.0) - perim_est * w
+            ):
+                use_detected[k] = False
     elif len(strong_perimeter) >= 2:
-        # Rectangular scan where >=2 perimeter sides are crisp: guard against one weaker side
-        # jumping >10% into dark interior shadows (e.g. a dark tree trunk along an edge).
-        perim_est = float(np.median([margins_map[k] for k in strong_perimeter]))
-        max_strong_sc = max(scores_map[k] for k in strong_perimeter)
-        opposite = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
+        max_p_sc = max(scores_map[s] for s in strong_perimeter)
+        opp_map = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
         for k in ("top", "bottom", "left", "right"):
-            opp = opposite[k]
             if (
                 margins_map[k] > 0.09
-                and opp in strong_perimeter
-                and (scores_map[k] < 45.0 or scores_map[k] < 0.55 * max_strong_sc)
+                and opp_map[k] in strong_perimeter
+                and (scores_map[k] < 45.0 or scores_map[k] < 0.55 * max_p_sc)
             ):
-                if k == "top":
-                    y_top_0 = perim_est * h
-                elif k == "bottom":
-                    y_bot_0 = (h - 1.0) - perim_est * h
-                elif k == "left":
-                    x_left_0 = perim_est * w
+                use_detected[k] = False
+
+    # Decide target frame geometry ("120" -> 1:1 square, "35mm" -> 3:2 / 2:3)
+    raw_h_det = max(10.0, (y_bot_mid - y_top_mid) * cos_t)
+    raw_w_det = max(10.0, (x_right_mid - x_left_mid) * cos_t)
+    det_aspect = max(raw_w_det, raw_h_det) / max(1.0, min(raw_w_det, raw_h_det))
+
+    if film_format in ("120", "35mm"):
+        target_fmt = film_format
+    elif img_aspect <= 1.12:
+        target_fmt = "120"
+    elif (
+        (use_detected["top"] or use_detected["bottom"])
+        and (use_detected["left"] or use_detected["right"])
+        and (
+            (use_detected["top"] and use_detected["bottom"] and use_detected["left"] and use_detected["right"] and det_aspect <= 1.18)
+            or (w >= h and max(margins_map["left"] if use_detected["left"] else 0.0, margins_map["right"] if use_detected["right"] else 0.0) >= 0.11)
+            or (h > w and max(margins_map["top"] if use_detected["top"] else 0.0, margins_map["bottom"] if use_detected["bottom"] else 0.0) >= 0.11)
+        )
+    ):
+        # Either detected square or wide side-holder margin on a DSLR scan -> 120 1:1
+        target_fmt = "120"
+    else:
+        target_fmt = "35mm"
+
+    # Reconstruct weak/missing edges when at least 1 strong edge was found:
+    # 1) Mirror strong border to opposite weak side
+    # 2) Use known 1:1 (120) or 3:2 (35mm) frame proportions across axes
+    if any(use_detected.values()) and not all(use_detected.values()):
+        h_known = use_detected["top"] and use_detected["bottom"]
+        w_known = use_detected["left"] and use_detected["right"]
+
+        # Step A: mirror single strong edge on each axis where only 1 edge was found
+        if use_detected["top"] and not use_detected["bottom"]:
+            y_bot_mid = (h - 1.0) - y_top_mid
+        elif use_detected["bottom"] and not use_detected["top"]:
+            y_top_mid = (h - 1.0) - y_bot_mid
+
+        if use_detected["left"] and not use_detected["right"]:
+            x_right_mid = (w - 1.0) - x_left_mid
+        elif use_detected["right"] and not use_detected["left"]:
+            x_left_mid = (w - 1.0) - x_right_mid
+
+        # Step B: apply known aspect geometry for 120 (1:1) or 35mm (3:2)
+        if target_fmt == "120":
+            if h_known and not w_known:
+                sq_span = max(10.0, y_bot_mid - y_top_mid)
+                if use_detected["left"]:
+                    x_right_mid = min(w - 1.0, x_left_mid + sq_span)
+                elif use_detected["right"]:
+                    x_left_mid = max(0.0, x_right_mid - sq_span)
                 else:
-                    x_right_0 = (w - 1.0) - perim_est * w
+                    x_left_mid = max(0.0, 0.5 * ((w - 1.0) - sq_span))
+                    x_right_mid = min(w - 1.0, x_left_mid + sq_span)
+            elif w_known and not h_known:
+                sq_span = max(10.0, x_right_mid - x_left_mid)
+                if use_detected["top"]:
+                    y_bot_mid = min(h - 1.0, y_top_mid + sq_span)
+                elif use_detected["bottom"]:
+                    y_top_mid = max(0.0, y_bot_mid - sq_span)
+                else:
+                    y_top_mid = max(0.0, 0.5 * ((h - 1.0) - sq_span))
+                    y_bot_mid = min(h - 1.0, y_top_mid + sq_span)
+            elif not h_known and not w_known:
+                has_v = use_detected["top"] or use_detected["bottom"]
+                has_u = use_detected["left"] or use_detected["right"]
+                if has_v and not has_u:
+                    sq_span = min(w - 1.0, max(10.0, y_bot_mid - y_top_mid))
+                    x_left_mid = max(0.0, 0.5 * ((w - 1.0) - sq_span))
+                    x_right_mid = min(w - 1.0, x_left_mid + sq_span)
+                elif has_u and not has_v:
+                    sq_span = min(h - 1.0, max(10.0, x_right_mid - x_left_mid))
+                    y_top_mid = max(0.0, 0.5 * ((h - 1.0) - sq_span))
+                    y_bot_mid = min(h - 1.0, y_top_mid + sq_span)
+                elif has_v and has_u and img_aspect > 1.12:
+                    # 2 adjacent strong edges on a rectangular scan (e.g. top + left holder)
+                    sq_v = max(10.0, y_bot_mid - y_top_mid)
+                    sq_u = max(10.0, x_right_mid - x_left_mid)
+                    # Anchor 1:1 from tighter outer edge's axis if holder differs
+                    if w >= h:
+                        if use_detected["left"]:
+                            x_right_mid = min(w - 1.0, x_left_mid + sq_v)
+                        else:
+                            x_left_mid = max(0.0, x_right_mid - sq_v)
+                    else:
+                        if use_detected["top"]:
+                            y_bot_mid = min(h - 1.0, y_top_mid + sq_u)
+                        else:
+                            y_top_mid = max(0.0, y_bot_mid - sq_u)
+        else:
+            # 35mm (3:2 landscape or 2:3 portrait matching scan orientation)
+            w_over_h = 1.50 if w >= h else (1.0 / 1.50)
+            if h_known and not w_known:
+                exp_w = max(10.0, (y_bot_mid - y_top_mid) * w_over_h)
+                if not use_detected["left"] and not use_detected["right"]:
+                    exp_w = min(w - 1.0, exp_w)
+                    x_left_mid = max(0.0, 0.5 * ((w - 1.0) - exp_w))
+                    x_right_mid = min(w - 1.0, x_left_mid + exp_w)
+                elif use_detected["right"] and margins_map["right"] > 0.055:
+                    cand_left = x_right_mid - exp_w
+                    if 0.0 <= cand_left < x_right_mid - 10.0:
+                        x_left_mid = cand_left
+                elif use_detected["left"] and margins_map["left"] > 0.055:
+                    cand_right = x_left_mid + exp_w
+                    if x_left_mid + 10.0 < cand_right <= w - 1.0:
+                        x_right_mid = cand_right
+            elif w_known and not h_known:
+                exp_h = max(10.0, (x_right_mid - x_left_mid) / w_over_h)
+                if not use_detected["top"] and not use_detected["bottom"]:
+                    exp_h = min(h - 1.0, exp_h)
+                    y_top_mid = max(0.0, 0.5 * ((h - 1.0) - exp_h))
+                    y_bot_mid = min(h - 1.0, y_top_mid + exp_h)
+                elif use_detected["bottom"] and margins_map["bottom"] > 0.055:
+                    cand_top = y_bot_mid - exp_h
+                    if 0.0 <= cand_top < y_bot_mid - 10.0:
+                        y_top_mid = cand_top
+                elif use_detected["top"] and margins_map["top"] > 0.055:
+                    cand_bot = y_top_mid + exp_h
+                    if y_top_mid + 10.0 < cand_bot <= h - 1.0:
+                        y_bot_mid = cand_bot
+            elif not h_known and not w_known:
+                has_v = use_detected["top"] or use_detected["bottom"]
+                has_u = use_detected["left"] or use_detected["right"]
+                if has_v and not has_u:
+                    exp_w = min(w - 1.0, max(10.0, (y_bot_mid - y_top_mid) * w_over_h))
+                    x_left_mid = max(0.0, 0.5 * ((w - 1.0) - exp_w))
+                    x_right_mid = min(w - 1.0, x_left_mid + exp_w)
+                elif has_u and not has_v:
+                    exp_h = min(h - 1.0, max(10.0, (x_right_mid - x_left_mid) / w_over_h))
+                    y_top_mid = max(0.0, 0.5 * ((h - 1.0) - exp_h))
+                    y_bot_mid = min(h - 1.0, y_top_mid + exp_h)
 
-    # If one edge of a 120 1:1 scan is washed out (e.g. white curtain touching border)
-    # inside a rectangular canvas while the opposite edge and perpendicular axis are rock-solid,
-    # anchor the weak edge using the perpendicular 1:1 frame dimension.
-    raw_h = max(10.0, (y_bot_0 - y_top_0) * cos_t)
-    raw_w = max(10.0, (x_right_0 - x_left_0) * cos_t)
-    approx_aspect = max(raw_w, raw_h) / max(1.0, min(raw_w, raw_h))
+        # Convert reconstructed mid-edge positions back into line intercepts at x=0 / y=0
+        y_top_0 = y_top_mid - tan_t * mid_x
+        y_bot_0 = y_bot_mid - tan_t * mid_x
+        x_left_0 = x_left_mid + tan_t * mid_y
+        x_right_0 = x_right_mid + tan_t * mid_y
 
-    if approx_aspect <= 1.25:
-        if sc_top >= 45.0 and sc_bot >= 45.0:
-            sq_span = raw_h / max(1e-6, cos_t)
-            if sc_left < 35.0 and sc_left < 0.15 * sc_right and (x_right_0 - sq_span) >= 0.0:
-                x_left_0 = x_right_0 - sq_span
-            elif sc_right < 35.0 and sc_right < 0.15 * sc_left and (x_left_0 + sq_span) <= (w - 1.0):
-                x_right_0 = x_left_0 + sq_span
-        elif sc_left >= 45.0 and sc_right >= 45.0:
-            sq_span = raw_w / max(1e-6, cos_t)
-            if sc_top < 35.0 and sc_top < 0.15 * sc_bot and (y_bot_0 - sq_span) >= 0.0:
-                y_top_0 = y_bot_0 - sq_span
-            elif sc_bot < 35.0 and sc_bot < 0.15 * sc_top and (y_top_0 + sq_span) <= (h - 1.0):
-                y_bot_0 = y_top_0 + sq_span
+    # Safety normalization in case any reconstruction inverted bounds
+    if y_bot_0 <= y_top_0 + 10.0:
+        y_top_0 = max(0.0, y_top_0)
+        y_bot_0 = min(h - 1.0, max(y_top_0 + 10.0, y_bot_0))
+    if x_right_0 <= x_left_0 + 10.0:
+        x_left_0 = max(0.0, x_left_0)
+        x_right_0 = min(w - 1.0, max(x_left_0 + 10.0, x_right_0))
 
     # Midlines in unrotated image coordinates:
     # Vertical midpoint line: y = tan_t * x + 0.5 * (y_top_0 + y_bot_0)
@@ -1251,6 +1367,7 @@ def main() -> int:
                 threshold_offset=args.threshold_offset,
                 angle_source=args.angle_source,
                 is_negative=is_neg,
+                film_format=args.film_format,
             )
             raw_gray = det.pop("_raw_gray", None)
             tone_curve = None
