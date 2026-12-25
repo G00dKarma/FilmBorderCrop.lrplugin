@@ -6,7 +6,7 @@
 
 Плагин для **Adobe Lightroom Classic**, который в один клик проявляет Ч/Б негативы, выравнивает завал при пересъёмке, поворачивает кадр верхом вверх и оставляет идеально ровную чёрную рамку плёнки.
 
-🌐 **[Открыть красивую страницу проекта (GitHub Pages) →](https://g00dkarma.github.io/FilmBorderCrop.lrplugin/)**
+🌐 **[Открыть страницу проекта (GitHub Pages) →](https://g00dkarma.github.io/FilmBorderCrop.lrplugin/)**
 
 ---
 
