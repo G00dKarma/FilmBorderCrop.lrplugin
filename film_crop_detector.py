@@ -518,15 +518,23 @@ def detect_film_frame(
     frame_w = frame_w_work / scale
     frame_h = frame_h_work / scale
 
-    # Measure available clean dark rebate width along each tilted edge (excluding
-    # bright outer holder artifacts such as inverted black plastic holders).
-    def _avail_rebate(side_name: str, line_slope: float, line_offset: float, is_end: bool) -> float:
+    # Measure available clean dark rebate width along each tilted edge (bounded strictly
+    # to the detected frame span [frame_start..frame_end] so outer 120 holders aren't sampled).
+    x_span_lo = max(0.0, x_left_0 - tan_t * cy_work)
+    x_span_hi = min(float(w - 1), x_right_0 - tan_t * cy_work)
+    y_span_lo = max(0.0, y_top_0 + tan_t * cx_work)
+    y_span_hi = min(float(h - 1), y_bot_0 + tan_t * cx_work)
+
+    def _avail_rebate(
+        side_name: str, line_slope: float, line_offset: float, is_end: bool, u_lo: float, u_hi: float
+    ) -> float:
         s_coords = []
-        rebate_limit = dark_thresh + 15.0
+        rebate_limit = dark_thresh + 12.0
+        pad = max(4.0, (u_hi - u_lo) * 0.03)
+        us = np.linspace(u_lo + pad, u_hi - pad, 32) if (u_hi - u_lo) > 2 * pad + 4 else np.array([(u_lo + u_hi) * 0.5])
         if side_name in ("top", "bottom"):
-            us = np.linspace(w * 0.25, w * 0.75, 16)
             for u_v in us:
-                ui = int(round(u_v))
+                ui = int(np.clip(round(u_v), 0, w - 1))
                 s0 = int(round(line_slope * ui + line_offset))
                 if not is_end:
                     start_k = min(h - 1, max(0, s0 - 3))
@@ -547,9 +555,8 @@ def detect_film_frame(
                             break
                     s_coords.append(cnt + 2 if cnt > 0 else 0)
         else:
-            us = np.linspace(h * 0.25, h * 0.75, 16)
             for u_v in us:
-                ui = int(round(u_v))
+                ui = int(np.clip(round(u_v), 0, h - 1))
                 s0 = int(round(line_slope * ui + line_offset))
                 if not is_end:
                     start_k = min(w - 1, max(0, s0 - 3))
@@ -569,12 +576,15 @@ def detect_film_frame(
                         else:
                             break
                     s_coords.append(cnt + 2 if cnt > 0 else 0)
-        return float(np.percentile(s_coords, 20)) / scale if s_coords else 0.0
+        if not s_coords:
+            return 0.0
+        raw_avail = float(np.percentile(s_coords, 5)) / scale
+        return max(0.0, raw_avail - 1.5)
 
-    border_top = max(0.0, _avail_rebate("top", tan_t, y_top_0, False) * cos_t)
-    border_bot = max(0.0, _avail_rebate("bottom", tan_t, y_bot_0, True) * cos_t)
-    border_left = max(0.0, _avail_rebate("left", -tan_t, x_left_0, False) * cos_t)
-    border_right = max(0.0, _avail_rebate("right", -tan_t, x_right_0, True) * cos_t)
+    border_top = max(0.0, _avail_rebate("top", tan_t, y_top_0, False, x_span_lo, x_span_hi) * cos_t)
+    border_bot = max(0.0, _avail_rebate("bottom", tan_t, y_bot_0, True, x_span_lo, x_span_hi) * cos_t)
+    border_left = max(0.0, _avail_rebate("left", -tan_t, x_left_0, False, y_span_lo, y_span_hi) * cos_t)
+    border_right = max(0.0, _avail_rebate("right", -tan_t, x_right_0, True, y_span_lo, y_span_hi) * cos_t)
 
     total_inliers = n_top + n_bot + n_left + n_right
     confidence = min(1.0, total_inliers / (56.0 * 4.0 * 0.75))
@@ -601,6 +611,8 @@ def detect_film_frame(
         "is_negative": is_negative,
         "film_base": round(film_base, 2),
         "_raw_gray": raw_gray,
+        "_inv_gray": gray,
+        "_scale": scale,
     }
 
 
@@ -643,8 +655,10 @@ def compute_crop_with_even_border(
         border_px = max(0.0, min_avail)
     else:
         border_px = short_side * (border_pct / 100.0)
-        if min_avail >= 1.5:
+        if min_avail > 0.0:
             border_px = min(border_px, min_avail)
+        elif min_avail == 0.0 and any(v > 0.0 for v in borders.values()):
+            border_px = 0.0
 
     # Clamp border_px so the crop rectangle never exceeds the tilted image bounds
     rad = math.radians(tilt)
@@ -654,27 +668,67 @@ def compute_crop_with_even_border(
     max_dx = min(cx, w - cx)
     max_dy = min(cy, h - cy)
 
-    if applied_format == "120":
-        half_base = long_side / 2.0
-        hw = half_base + border_px
-        hh = half_base + border_px
-        max_half_square = min(max_dx, max_dy) / max(1e-6, cos_a + sin_a)
-        if hw > max_half_square:
-            hw = max_half_square
-            hh = max_half_square
-            border_px = max(0.0, max_half_square - half_base)
-    else:
-        hw = fw_eff / 2.0 + border_px
-        hh = fh_eff / 2.0 + border_px
-        need_x = hw * cos_a + hh * sin_a
-        need_y = hw * sin_a + hh * cos_a
+    def _compute_half_sizes(b_px: float) -> tuple[float, float, float]:
+        if applied_format == "120":
+            half_base = long_side / 2.0
+            hw_v = half_base + b_px
+            hh_v = half_base + b_px
+            max_half_sq = min(max_dx, max_dy) / max(1e-6, cos_a + sin_a)
+            if hw_v > max_half_sq:
+                hw_v = max_half_sq
+                hh_v = max_half_sq
+                b_px = max(0.0, max_half_sq - half_base)
+            return hw_v, hh_v, b_px
+        hw_v = fw_eff / 2.0 + b_px
+        hh_v = fh_eff / 2.0 + b_px
+        need_x = hw_v * cos_a + hh_v * sin_a
+        need_y = hw_v * sin_a + hh_v * cos_a
         if need_x > max_dx or need_y > max_dy:
             overflow_x = max(0.0, (need_x - max_dx) / max(1e-6, cos_a + sin_a))
             overflow_y = max(0.0, (need_y - max_dy) / max(1e-6, cos_a + sin_a))
             shrink = max(overflow_x, overflow_y)
-            border_px = max(0.0, border_px - shrink)
-            hw = fw_eff / 2.0 + border_px
-            hh = fh_eff / 2.0 + border_px
+            b_px = max(0.0, b_px - shrink)
+            hw_v = fw_eff / 2.0 + b_px
+            hh_v = fh_eff / 2.0 + b_px
+        return hw_v, hh_v, b_px
+
+    hw, hh, border_px = _compute_half_sizes(border_px)
+
+    # Perimeter guard: verify all 4 crop edges & corners stay strictly inside
+    # the clean dark rebate (never clipping into bright outer film holder).
+    inv_gray = det.get("_inv_gray")
+    g_scale = float(det.get("_scale", 1.0))
+    if inv_gray is not None and border_px > 1.0:
+        gh, gw = inv_gray.shape
+        rebate_ceil = float(det.get("dark_thresh", 25.0)) + 14.0
+        cos_t = math.cos(rad)
+        sin_t = math.sin(rad)
+
+        def _perimeter_clean(hw_v: float, hh_v: float) -> bool:
+            ts = np.linspace(-1.0, 1.0, 32)
+            # Sample all 4 sides of the rotated crop box
+            pts_local = []
+            for t in ts:
+                pts_local.append((t * hw_v, -hh_v))
+                pts_local.append((t * hw_v, hh_v))
+                pts_local.append((-hw_v, t * hh_v))
+                pts_local.append((hw_v, t * hh_v))
+            bad = 0
+            for lx, ly in pts_local:
+                ox = (cx + lx * cos_t - ly * sin_t) * g_scale
+                oy = (cy + lx * sin_t + ly * cos_t) * g_scale
+                ix, iy = int(round(ox)), int(round(oy))
+                if ix < 0 or ix >= gw or iy < 0 or iy >= gh:
+                    return False
+                if float(inv_gray[iy, ix]) > rebate_ceil:
+                    bad += 1
+                    if bad >= 3:
+                        return False
+            return True
+
+        while border_px > 0.5 and not _perimeter_clean(hw, hh):
+            border_px = max(0.0, border_px - 0.5)
+            hw, hh, border_px = _compute_half_sizes(border_px)
 
     # Wait: in Lightroom, CropLeft/Top/Right/Bottom when CropAngle != 0 are defined
     # in the rotated frame centered at image center (w/2, h/2), NOT at (cx, cy)!
@@ -1030,6 +1084,8 @@ def main() -> int:
                 orientation=args.orientation,
                 film_format=args.film_format,
             )
+            det.pop("_inv_gray", None)
+            det.pop("_scale", None)
 
             rotate_cw, rotate_conf = 0, 0.0
             if args.auto_rotate:
