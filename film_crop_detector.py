@@ -230,14 +230,33 @@ def _estimate_film_base(raw_gray: np.ndarray) -> float:
 def _is_likely_negative(raw_gray: np.ndarray) -> bool:
     """Heuristic check whether raw_gray is an uninverted negative."""
     h, w = raw_gray.shape
-    # Check outermost 1% band on top and bottom (excluding left/right 25% corners
-    # where 120 film holders can sit). Positives have dark film borders (< 45),
-    # while uninverted negatives have bright clear film base (> 110).
+    # 1) Direct bright film rebate on outermost 1% of top/bottom
     edge = max(2, min(10, int(min(h, w) * 0.01)))
     x0, x1 = int(w * 0.25), int(w * 0.75)
     top_med = float(np.median(raw_gray[:edge, x0:x1]))
     bot_med = float(np.median(raw_gray[h - edge :, x0:x1]))
-    return max(top_med, bot_med) > 110.0
+    if max(top_med, bot_med) > 110.0:
+        return True
+
+    # 2) Scan wrapped by a thin black holder on all 4 sides: look for a flat
+    #    bright film-rebate plateau (> 130, low std) in the outer 22% of >= 3 sides.
+    max_y = max(10, int(h * 0.22))
+    max_x = max(10, int(w * 0.22))
+    y0, y1 = int(h * 0.25), int(h * 0.75)
+    bands = [
+        raw_gray[:max_y, x0:x1],
+        raw_gray[h - max_y :, x0:x1],
+        raw_gray[y0:y1, :max_x].T,
+        raw_gray[y0:y1, w - max_x :].T,
+    ]
+    bright_flat_sides = 0
+    for band in bands:
+        row_meds = np.median(band, axis=1)
+        row_stds = np.std(band, axis=1)
+        flat_bright = (row_meds > 130.0) & (row_stds < 12.0)
+        if int(np.sum(flat_bright)) >= 4:
+            bright_flat_sides += 1
+    return bright_flat_sides >= 3
 
 
 def _build_bw_tone_curve(
@@ -499,67 +518,63 @@ def detect_film_frame(
     frame_w = frame_w_work / scale
     frame_h = frame_h_work / scale
 
-    # Measure available clean dark rebate width on each side (excluding outer bright
-    # holder artifacts such as inverted black plastic holders on 120 scans).
-    def _avail_rebate(side_name: str, line_pos: float, along_span: int, is_end: bool) -> float:
-        # Sample along the inner 50% of the edge to measure where dark rebate ends
-        # (either at image boundary or where bright outer holder starts).
+    # Measure available clean dark rebate width along each tilted edge (excluding
+    # bright outer holder artifacts such as inverted black plastic holders).
+    def _avail_rebate(side_name: str, line_slope: float, line_offset: float, is_end: bool) -> float:
         s_coords = []
+        rebate_limit = dark_thresh + 15.0
         if side_name in ("top", "bottom"):
             us = np.linspace(w * 0.25, w * 0.75, 16)
             for u_v in us:
                 ui = int(round(u_v))
-                s0 = int(round(line_pos))
+                s0 = int(round(line_slope * ui + line_offset))
                 if not is_end:
-                    # Walk outward toward 0
+                    start_k = min(h - 1, max(0, s0 - 3))
                     cnt = 0
-                    for k in range(s0, -1, -1):
-                        if gray[k, ui] <= dark_thresh + 15.0:
+                    for k in range(start_k, -1, -1):
+                        if gray[k, ui] <= rebate_limit:
                             cnt += 1
                         else:
                             break
-                    s_coords.append(cnt)
+                    s_coords.append(cnt + 2 if cnt > 0 else 0)
                 else:
+                    start_k = min(h - 1, max(0, s0 + 3))
                     cnt = 0
-                    for k in range(s0, h):
-                        if gray[k, ui] <= dark_thresh + 15.0:
+                    for k in range(start_k, h):
+                        if gray[k, ui] <= rebate_limit:
                             cnt += 1
                         else:
                             break
-                    s_coords.append(cnt)
+                    s_coords.append(cnt + 2 if cnt > 0 else 0)
         else:
             us = np.linspace(h * 0.25, h * 0.75, 16)
             for u_v in us:
                 ui = int(round(u_v))
-                s0 = int(round(line_pos))
+                s0 = int(round(line_slope * ui + line_offset))
                 if not is_end:
+                    start_k = min(w - 1, max(0, s0 - 3))
                     cnt = 0
-                    for k in range(s0, -1, -1):
-                        if gray[ui, k] <= dark_thresh + 15.0:
+                    for k in range(start_k, -1, -1):
+                        if gray[ui, k] <= rebate_limit:
                             cnt += 1
                         else:
                             break
-                    s_coords.append(cnt)
+                    s_coords.append(cnt + 2 if cnt > 0 else 0)
                 else:
+                    start_k = min(w - 1, max(0, s0 + 3))
                     cnt = 0
-                    for k in range(s0, w):
-                        if gray[ui, k] <= dark_thresh + 15.0:
+                    for k in range(start_k, w):
+                        if gray[ui, k] <= rebate_limit:
                             cnt += 1
                         else:
                             break
-                    s_coords.append(cnt)
+                    s_coords.append(cnt + 2 if cnt > 0 else 0)
         return float(np.percentile(s_coords, 20)) / scale if s_coords else 0.0
 
-    # Perpendicular edge positions at frame center (cx_work, cy_work)
-    y_top_c = tan_t * cx_work + y_top_0
-    y_bot_c = tan_t * cx_work + y_bot_0
-    x_left_c = -tan_t * cy_work + x_left_0
-    x_right_c = -tan_t * cy_work + x_right_0
-
-    border_top = max(0.0, _avail_rebate("top", y_top_c - 2.0, w, False) * cos_t)
-    border_bot = max(0.0, _avail_rebate("bottom", y_bot_c + 2.0, w, True) * cos_t)
-    border_left = max(0.0, _avail_rebate("left", x_left_c - 2.0, h, False) * cos_t)
-    border_right = max(0.0, _avail_rebate("right", x_right_c + 2.0, h, True) * cos_t)
+    border_top = max(0.0, _avail_rebate("top", tan_t, y_top_0, False) * cos_t)
+    border_bot = max(0.0, _avail_rebate("bottom", tan_t, y_bot_0, True) * cos_t)
+    border_left = max(0.0, _avail_rebate("left", -tan_t, x_left_0, False) * cos_t)
+    border_right = max(0.0, _avail_rebate("right", -tan_t, x_right_0, True) * cos_t)
 
     total_inliers = n_top + n_bot + n_left + n_right
     confidence = min(1.0, total_inliers / (56.0 * 4.0 * 0.75))
