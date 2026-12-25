@@ -38,7 +38,10 @@ jobs:
 
       - name: Smoke test Windows binary
         run: |
-          ./dist/film_crop_detector.exe docs/assets/120_before.jpg --auto-rotate 0 --out-kv smoke_win.txt
+          $p = Start-Process -FilePath ".\dist\film_crop_detector.exe" -ArgumentList "docs\assets\120_before.jpg", "--auto-rotate", "0", "--out-kv", "smoke_win.txt" -Wait -PassThru
+          if ($p.ExitCode -ne 0) {
+            throw "Windows smoke test exited with $($p.ExitCode)"
+          }
           Get-Content smoke_win.txt
           if (-not (Select-String -Path smoke_win.txt -Pattern '^ok=1$' -Quiet)) {
             throw "Windows smoke test did not produce ok=1"
