@@ -26,7 +26,7 @@ An **Adobe Lightroom Classic** plugin that inverts raw B&W negatives, straighten
 
 ## Features
 
-1. **B&W Negative Inversion** (`.CR3`, `.DNG`, `.NEF`, `.ARW`, `TIFF`, `JPG`) via `ToneCurvePV2012` and `ConvertToGrayscale = true`, sampling film base and exposure strictly inside the image frame (ignoring film holders).
+1. **B&W Negative Inversion with Normal Sliders** (`.CR3`, `.DNG`, `.NEF`, `.ARW`, `TIFF`, `JPG`) — by default automatically exports a cropped, straightened, upright **100% JPEG positive copy** (or **16-bit TIFF**) next to the RAW and stacks it in the catalog so Exposure, Contrast, Highlights, and Shadows all work in their normal direction (in-place `ToneCurvePV2012` without a file copy is also selectable).
 2. **Uniform Film Borders** — detects inner frame edges via RANSAC + gradient peak refinement, leaving equal-width black borders on all 4 sides.
 3. **Auto Negative Format Detection**:
    - **35mm** — free aspect ratio (`CropConstrainAspectRatio = false`), stepping outward independently from each edge;

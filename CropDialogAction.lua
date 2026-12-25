@@ -20,6 +20,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
     props.bwContrast = prefs.bwContrast
     props.bwBrightness = prefs.bwBrightness
     props.autoRotate = prefs.autoRotate
+    props.outputMode = prefs.outputMode
     props.debugMode = prefs.debugMode
     props.pythonPath = prefs.pythonPath
 
@@ -30,6 +31,27 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
         bind_to_object = props,
         spacing = f:control_spacing(),
         fill_horizontal = 1,
+
+        f:row {
+            f:static_text {
+                title = "Результат для негативов:",
+                width = 170,
+                alignment = "right",
+            },
+            f:popup_menu {
+                value = bind "outputMode",
+                items = {
+                    { title = "Создать позитив JPEG 100% (ползунки работают нормально)", value = "jpeg_positive" },
+                    { title = "Создать позитив TIFF 16-bit (макс. запас для обработки)", value = "tiff_positive" },
+                    { title = "Только кривая в Develop (без копии файла, инверсные ползунки)", value = "develop_only" },
+                },
+                width = 270,
+                enabled = bind {
+                    key = "bwMode",
+                    transform = function(v) return v ~= "crop_only" end,
+                },
+            },
+        },
 
         f:row {
             f:static_text {
@@ -302,6 +324,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
         prefs.bwContrast = props.bwContrast
         prefs.bwBrightness = props.bwBrightness
         prefs.autoRotate = props.autoRotate
+        prefs.outputMode = props.outputMode
         prefs.debugMode = props.debugMode
         prefs.pythonPath = props.pythonPath
 
@@ -317,6 +340,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
             bwContrast = props.bwContrast,
             bwBrightness = props.bwBrightness,
             autoRotate = props.autoRotate,
+            outputMode = props.outputMode,
             debugMode = props.debugMode,
             pythonPath = props.pythonPath,
         })

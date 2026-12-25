@@ -22,6 +22,7 @@ function Core.getDefaultPrefs()
     if prefs.bwContrast == nil then prefs.bwContrast = "natural" end
     if prefs.bwBrightness == nil then prefs.bwBrightness = 0 end
     if prefs.autoRotate == nil then prefs.autoRotate = true end
+    if prefs.outputMode == nil then prefs.outputMode = "jpeg_positive" end
     if prefs.debugMode == nil then prefs.debugMode = false end
     if prefs.pythonPath == nil then prefs.pythonPath = "" end
     return prefs
@@ -426,6 +427,158 @@ local function exportTempJpeg(catalog, photo, tempDir)
     return exportedPath, prevCrop, errMsg
 end
 
+local function captureOrigDevelopSnapshot(dev)
+    dev = dev or {}
+    local snap = {
+        CropLeft = dev.CropLeft ~= nil and dev.CropLeft or 0.0,
+        CropTop = dev.CropTop ~= nil and dev.CropTop or 0.0,
+        CropRight = dev.CropRight ~= nil and dev.CropRight or 1.0,
+        CropBottom = dev.CropBottom ~= nil and dev.CropBottom or 1.0,
+        CropAngle = dev.CropAngle ~= nil and dev.CropAngle or 0.0,
+        CropConstrainAspectRatio = dev.CropConstrainAspectRatio == true,
+        CropConstrainToWarp = dev.CropConstrainToWarp ~= nil and dev.CropConstrainToWarp or 0,
+        ConvertToGrayscale = dev.ConvertToGrayscale == true,
+        EnableToneCurve = dev.EnableToneCurve == true,
+        ToneCurveName2012 = dev.ToneCurveName2012 or "Linear",
+        ToneCurvePV2012 = dev.ToneCurvePV2012 or { 0, 0, 255, 255 },
+        ToneCurvePV2012Red = dev.ToneCurvePV2012Red or { 0, 0, 255, 255 },
+        ToneCurvePV2012Green = dev.ToneCurvePV2012Green or { 0, 0, 255, 255 },
+        ToneCurvePV2012Blue = dev.ToneCurvePV2012Blue or { 0, 0, 255, 255 },
+    }
+    if dev.ExtendedToneCurvePV2012 ~= nil then
+        snap.ExtendedToneCurvePV2012 = dev.ExtendedToneCurvePV2012
+        snap.ExtendedToneCurvePV2012Red = dev.ExtendedToneCurvePV2012Red or { 0, 0, 255, 255 }
+        snap.ExtendedToneCurvePV2012Green = dev.ExtendedToneCurvePV2012Green or { 0, 0, 255, 255 }
+        snap.ExtendedToneCurvePV2012Blue = dev.ExtendedToneCurvePV2012Blue or { 0, 0, 255, 255 }
+    end
+    return snap
+end
+
+local function applyPhotoRotation(catalog, photo, photos, safePerPhotoRotate, cwDeg)
+    local deg = ((tonumber(cwDeg) or 0) % 360 + 360) % 360
+    if deg == 0 then
+        return
+    end
+    if not safePerPhotoRotate and #photos > 1 then
+        catalog:setSelectedPhotos(photo, { photo })
+    end
+    if deg == 90 and photo.rotateRight then
+        photo:rotateRight()
+    elseif deg == 180 and photo.rotateRight then
+        photo:rotateRight()
+        photo:rotateRight()
+    elseif deg == 270 and photo.rotateLeft then
+        photo:rotateLeft()
+    end
+end
+
+local function uniqueDestPath(dirPath, baseName, ext)
+    local candidate = LrPathUtils.child(dirPath, baseName .. "_pos." .. ext)
+    if not LrFileUtils.exists(candidate) then
+        return candidate
+    end
+    for n = 2, 999 do
+        local alt = LrPathUtils.child(dirPath, string.format("%s_pos_%d.%s", baseName, n, ext))
+        if not LrFileUtils.exists(alt) then
+            return alt
+        end
+    end
+    return LrPathUtils.child(dirPath, string.format("%s_pos_%d.%s", baseName, math.floor(os.clock() * 1000), ext))
+end
+
+local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx)
+    local origPath = photo:getRawMetadata("path")
+    if not origPath or origPath == "" then
+        return nil, nil, "не удалось определить путь исходного файла"
+    end
+
+    local sourceDir = LrPathUtils.parent(origPath)
+    local baseName = LrPathUtils.removeExtension(LrPathUtils.leafName(origPath))
+    local isTiff = (opts.outputMode == "tiff_positive")
+    local ext = isTiff and "tif" or "jpg"
+
+    local stageDir = LrPathUtils.child(tempDir, string.format("lr_fbc_pos_%d_%d", idx, math.floor(os.clock() * 1000)))
+    LrFileUtils.createAllDirectories(stageDir)
+
+    local exportSettings = {
+        LR_exportServiceProvider = "com.adobe.ag.export.file",
+        LR_format = isTiff and "TIFF" or "JPEG",
+        LR_export_colorSpace = "sRGB",
+        LR_size_doConstrain = false,
+        LR_export_destinationType = "specificFolder",
+        LR_export_destinationPathPrefix = stageDir,
+        LR_export_useSubfolder = false,
+        LR_collisionHandling = "overwrite",
+        LR_metadata_includeOnlyCopyright = false,
+        LR_reimportExportedPhoto = false,
+    }
+    if isTiff then
+        exportSettings.LR_export_bitDepth = 16
+        exportSettings.LR_tiff_compressionMethod = "compressionMethod_ZIP"
+    else
+        exportSettings.LR_jpeg_quality = 1.0
+    end
+
+    local exportSession = LrExportSession({
+        photosToExport = { photo },
+        exportSettings = exportSettings,
+    })
+    exportSession:doExportOnCurrentTask()
+
+    local exportedPath = nil
+    local errMsg = nil
+    for _, rendition in exportSession:renditions() do
+        local success, pathOrMessage = rendition:waitForRender()
+        if success then
+            exportedPath = pathOrMessage
+        else
+            errMsg = tostring(pathOrMessage)
+        end
+        break
+    end
+
+    if not exportedPath or not LrFileUtils.exists(exportedPath) then
+        LrFileUtils.delete(stageDir)
+        return nil, nil, errMsg or "экспорт позитивной копии не удался"
+    end
+
+    local destPath = uniqueDestPath(sourceDir, baseName, ext)
+    -- Use copy + delete instead of move so cross-drive moves (C: temp -> D:/E: catalog) never fail on Windows
+    local copied = LrFileUtils.copy(exportedPath, destPath)
+    if LrFileUtils.exists(exportedPath) then LrFileUtils.delete(exportedPath) end
+    if LrFileUtils.exists(stageDir) then LrFileUtils.delete(stageDir) end
+
+    if not copied or not LrFileUtils.exists(destPath) then
+        return nil, nil, "не удалось сохранить файл позитива в папку:\n" .. tostring(sourceDir)
+    end
+
+    local importedPhoto = nil
+    local importRes = catalog:withWriteAccessDo("Import Positive Film Copy", function()
+        local okStack, stacked = pcall(function()
+            return catalog:addPhoto(destPath, photo, "below")
+        end)
+        if okStack and stacked then
+            importedPhoto = stacked
+        else
+            importedPhoto = catalog:addPhoto(destPath)
+        end
+
+        -- Keep original negative clean/uninverted in catalog when positive copy is created
+        if origSnapshot then
+            photo:applyDevelopSettings(origSnapshot)
+        end
+        if (rotateCw or 0) ~= 0 then
+            applyPhotoRotation(catalog, photo, photos, safePerPhotoRotate, (360 - rotateCw) % 360)
+        end
+    end, { timeout = 15 })
+
+    if importRes ~= "executed" or not importedPhoto then
+        return nil, destPath, "файл сохранён, но не добавлен в каталог (" .. tostring(importRes) .. ")"
+    end
+
+    return importedPhoto, destPath, nil
+end
+
 local function appendDebugLog(debugDir, line)
     if not debugDir then return end
     local logPath = LrPathUtils.child(debugDir, "debug.log")
@@ -537,11 +690,14 @@ function Core.runOnSelection(opts)
 
         local okCount = 0
         local failCount = 0
+        local posCreatedCount = 0
+        local createdPhotos = {}
         local lastErr = nil
         local lastSide = nil
         local lastAngle = nil
         local lastFormat = nil
         local lastConverted = false
+        local lastCreatedPos = false
         local lastRotateCw = 0
 
         local ver = LrApplication.versionTable()
@@ -563,6 +719,7 @@ function Core.runOnSelection(opts)
             local prepErr = nil
 
             local devBefore = photo:getDevelopSettings() or {}
+            local origSnapshot = captureOrigDevelopSnapshot(devBefore)
             local alreadyInverted = isPhotoCurveInverted(devBefore)
             local prevToRestore = nil
             local isInvertedFlag = alreadyInverted and 1 or 0
@@ -693,28 +850,40 @@ function Core.runOnSelection(opts)
                         local historyLabel = convertedNow and "B&W Film Convert & Auto-Crop" or "Auto Film Border Crop"
                         local writeRes = catalog:withWriteAccessDo(historyLabel, function()
                             photo:applyDevelopSettings(settingsToApply, historyLabel)
-                            if rotateCw ~= 0 then
-                                if not safePerPhotoRotate and #photos > 1 then
-                                    catalog:setSelectedPhotos(photo, { photo })
-                                end
-                                if rotateCw == 90 and photo.rotateRight then
-                                    photo:rotateRight()
-                                elseif rotateCw == 180 and photo.rotateRight then
-                                    photo:rotateRight()
-                                    photo:rotateRight()
-                                elseif rotateCw == 270 and photo.rotateLeft then
-                                    photo:rotateLeft()
-                                end
-                            end
+                            applyPhotoRotation(catalog, photo, photos, safePerPhotoRotate, rotateCw)
                         end, { timeout = 10 })
 
                         if writeRes == "executed" then
-                            okCount = okCount + 1
-                            lastSide = kv.angle_side
-                            lastAngle = cropAngle
-                            lastFormat = kv.applied_format
-                            lastConverted = convertedNow
-                            lastRotateCw = rotateCw
+                            local makePositiveCopy = (convertedNow or alreadyInverted)
+                                and (opts.outputMode == "jpeg_positive" or opts.outputMode == "tiff_positive")
+                            if makePositiveCopy then
+                                progress:setCaption(string.format("%d / %d: экспорт позитива (%s)...", idx, #photos, name))
+                                local newPhoto, _, posErr = exportAndImportPositiveCopy(
+                                    catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx
+                                )
+                                if newPhoto then
+                                    table.insert(createdPhotos, newPhoto)
+                                    posCreatedCount = posCreatedCount + 1
+                                    okCount = okCount + 1
+                                    lastSide = kv.angle_side
+                                    lastAngle = cropAngle
+                                    lastFormat = kv.applied_format
+                                    lastConverted = convertedNow
+                                    lastCreatedPos = true
+                                    lastRotateCw = rotateCw
+                                else
+                                    failCount = failCount + 1
+                                    lastErr = name .. ": " .. tostring(posErr or "ошибка создания позитива")
+                                end
+                            else
+                                okCount = okCount + 1
+                                lastSide = kv.angle_side
+                                lastAngle = cropAngle
+                                lastFormat = kv.applied_format
+                                lastConverted = convertedNow
+                                lastCreatedPos = false
+                                lastRotateCw = rotateCw
+                            end
                         else
                             restoreCropIfNeeded(catalog, photo, prevCropToRestore)
                             failCount = failCount + 1
@@ -741,12 +910,14 @@ function Core.runOnSelection(opts)
 
         progress:done()
 
-        if not safePerPhotoRotate and #photos > 1 and origActivePhoto then
+        if #createdPhotos > 0 then
+            catalog:setSelectedPhotos(createdPhotos[1], createdPhotos)
+        elseif not safePerPhotoRotate and #photos > 1 and origActivePhoto then
             catalog:setSelectedPhotos(origActivePhoto, photos)
         end
 
         if debugDir then
-            appendDebugLog(debugDir, string.format("=== Done: ok=%d fail=%d ===", okCount, failCount))
+            appendDebugLog(debugDir, string.format("=== Done: ok=%d pos=%d fail=%d ===", okCount, posCreatedCount, failCount))
         end
 
         if failCount > 0 then
@@ -759,18 +930,28 @@ function Core.runOnSelection(opts)
         elseif debugDir then
             LrDialogs.message(
                 "Film Border Auto-Crop",
-                string.format("Готово! Обработано фото: %d\n\nФайлы отладки и debug.log сохранены в:\n%s", okCount, debugDir),
+                string.format("Готово! Обработано фото: %d (создано позитивов: %d)\n\nФайлы отладки и debug.log сохранены в:\n%s", okCount, posCreatedCount, debugDir),
                 "info"
             )
         elseif okCount > 1 then
-            LrDialogs.showBezel(string.format("Рамка выровнена: %d фото", okCount), 2.5)
+            local msg = (posCreatedCount > 0)
+                and string.format("Создано позитивов: %d (всего обработано: %d)", posCreatedCount, okCount)
+                or string.format("Рамка выровнена: %d фото", okCount)
+            LrDialogs.showBezel(msg, 2.8)
         elseif okCount == 1 then
             local sideNames = { top = "верх", bottom = "низ", left = "лево", right = "право" }
             local sideLabel = sideNames[lastSide] or tostring(lastSide or "авто")
             local fmtLabel = (lastFormat == "120") and "120 (1:1)" or "35мм"
-            local actionLabel = lastConverted and "Ч/Б инверсия + рамка" or "Рамка выровнена"
+            local actionLabel
+            if lastCreatedPos then
+                actionLabel = (opts.outputMode == "tiff_positive") and "Позитив TIFF 16-bit" or "Позитив JPEG"
+            elseif lastConverted then
+                actionLabel = "Ч/Б инверсия + рамка"
+            else
+                actionLabel = "Рамка выровнена"
+            end
             local rotLabel = (lastRotateCw ~= 0) and string.format(", поворот +%d°", lastRotateCw) or ""
-            LrDialogs.showBezel(string.format("%s (%s, %s, %.2f°%s)", actionLabel, fmtLabel, sideLabel, lastAngle or 0.0, rotLabel), 2.5)
+            LrDialogs.showBezel(string.format("%s (%s, %s, %.2f°%s)", actionLabel, fmtLabel, sideLabel, lastAngle or 0.0, rotLabel), 2.8)
         end
     end)
 end
