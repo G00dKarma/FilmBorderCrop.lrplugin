@@ -94,13 +94,21 @@ jobs:
 
   release:
     needs: [build-windows, build-macos]
+    if: ${{ !cancelled() && needs.build-windows.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          name: win-x64
+          path: artifacts/win-x64
+
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: macos-universal
+          path: artifacts/macos-universal
 
       - name: Package clean Lightroom plugin zip
         run: |
@@ -117,13 +125,15 @@ jobs:
         run: |
           TAG="${TAG_INPUT:-${GITHUB_REF_NAME}}"
           if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
-            TAG="v2.3.0"
+            TAG="v2.4.0"
           fi
           ASSETS=(
             "FilmBorderCrop.lrplugin.zip"
             "artifacts/win-x64/film_crop_detector-win-x64.zip"
-            "artifacts/macos-universal/film_crop_detector-macos.tar.gz"
           )
+          if [ -f "artifacts/macos-universal/film_crop_detector-macos.tar.gz" ]; then
+            ASSETS+=("artifacts/macos-universal/film_crop_detector-macos.tar.gz")
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${ASSETS[@]}" --clobber
           else
