@@ -22,6 +22,7 @@ function Core.getDefaultPrefs()
     if prefs.bwContrast == nil then prefs.bwContrast = "natural" end
     if prefs.bwBrightness == nil then prefs.bwBrightness = 0 end
     if prefs.autoRotate == nil then prefs.autoRotate = true end
+    if prefs.debugMode == nil then prefs.debugMode = false end
     if prefs.pythonPath == nil then prefs.pythonPath = "" end
     return prefs
 end
@@ -178,9 +179,24 @@ local function exportTempJpeg(catalog, photo, tempDir)
     return exportedPath, prevCrop, errMsg
 end
 
-local function buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInvertedFlag, opts)
+local function appendDebugLog(debugDir, line)
+    if not debugDir then return end
+    local logPath = LrPathUtils.child(debugDir, "debug.log")
+    local f = io.open(logPath, "a")
+    if f then
+        f:write(os.date("%Y-%m-%d %H:%M:%S") .. " | " .. tostring(line) .. "\n")
+        f:close()
+    end
+end
+
+local function buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
+    local debugFlag = ""
+    if debugImgPath and debugImgPath ~= "" then
+        debugFlag = string.format(' --debug-out "%s"', debugImgPath)
+    end
+
     local args = string.format(
-        '"%s" "%s" "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --is-inverted %d --orientation "%s" --out-kv "%s"',
+        '"%s" "%s" "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --is-inverted %d --orientation "%s" --out-kv "%s"%s',
         pythonExe,
         scriptPath,
         jpgPath,
@@ -197,7 +213,8 @@ local function buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInver
         opts.autoRotate and 1 or 0,
         isInvertedFlag,
         ori,
-        kvPath
+        kvPath,
+        debugFlag
     )
 
     if WIN_ENV then
@@ -224,6 +241,13 @@ function Core.runOnSelection(opts)
         end
 
         local tempDir = LrPathUtils.getStandardFilePath("temp")
+        local debugDir = nil
+        if opts.debugMode then
+            debugDir = LrPathUtils.child(tempDir, "FilmBorderCrop_Debug")
+            LrFileUtils.createAllDirectories(debugDir)
+            appendDebugLog(debugDir, "=== Start batch: " .. tostring(#photos) .. " photos ===")
+        end
+
         local progress = LrProgressScope({
             title = "Выравнивание рамки плёнки",
             functionContext = nil,
@@ -313,13 +337,28 @@ function Core.runOnSelection(opts)
                 lastErr = name .. ": " .. tostring(prepErr or "не удалось получить превью")
             else
                 local kvPath = LrPathUtils.child(tempDir, "lr_fbc_" .. stamp .. ".txt")
+                local debugImgPath = nil
+                if debugDir then
+                    local safeName = string.gsub(name, "[^%w%._%-]", "_")
+                    debugImgPath = LrPathUtils.child(debugDir, safeName .. "_debug.jpg")
+                end
                 local dev = photo:getDevelopSettings() or {}
                 local ori = dev.orientation or "AB"
 
-                local cmd = buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInvertedFlag, opts)
+                local cmd = buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
                 local exitCode = LrTasks.execute(cmd)
 
                 local kv, kvErr = readKvFile(kvPath)
+                if debugDir then
+                    appendDebugLog(debugDir, string.format(
+                        "file=%s ori=%s inv=%d exit=%s ok=%s fmt=%s side=%s angle=%s border=%s rot=%s err=%s",
+                        name, ori, isInvertedFlag, tostring(exitCode),
+                        tostring(kv and kv.ok), tostring(kv and kv.applied_format),
+                        tostring(kv and kv.angle_side), tostring(kv and kv.CropAngle),
+                        tostring(kv and kv.border_px), tostring(kv and kv.rotate_cw),
+                        tostring((kv and kv.error) or kvErr)
+                    ))
+                end
                 if LrFileUtils.exists(jpgPath) then LrFileUtils.delete(jpgPath) end
                 if LrFileUtils.exists(kvPath) then LrFileUtils.delete(kvPath) end
 
@@ -353,11 +392,18 @@ function Core.runOnSelection(opts)
                             end
                             if #curve >= 4 then
                                 settingsToApply.ConvertToGrayscale = true
+                                settingsToApply.EnableToneCurve = true
                                 settingsToApply.ToneCurveName2012 = "Custom"
                                 settingsToApply.ToneCurvePV2012 = curve
                                 settingsToApply.ToneCurvePV2012Red = { 0, 0, 255, 255 }
                                 settingsToApply.ToneCurvePV2012Green = { 0, 0, 255, 255 }
                                 settingsToApply.ToneCurvePV2012Blue = { 0, 0, 255, 255 }
+                                if devBefore.ExtendedToneCurvePV2012 ~= nil then
+                                    settingsToApply.ExtendedToneCurvePV2012 = curve
+                                    settingsToApply.ExtendedToneCurvePV2012Red = { 0, 0, 255, 255 }
+                                    settingsToApply.ExtendedToneCurvePV2012Green = { 0, 0, 255, 255 }
+                                    settingsToApply.ExtendedToneCurvePV2012Blue = { 0, 0, 255, 255 }
+                                end
                                 convertedNow = true
                             end
                         end
@@ -407,6 +453,9 @@ function Core.runOnSelection(opts)
             end
 
             progress:setPortionComplete(idx, #photos)
+            if idx < #photos then
+                LrTasks.sleep(0.05)
+            end
         end
 
         progress:done()
@@ -415,11 +464,22 @@ function Core.runOnSelection(opts)
             catalog:setSelectedPhotos(origActivePhoto, photos)
         end
 
+        if debugDir then
+            appendDebugLog(debugDir, string.format("=== Done: ok=%d fail=%d ===", okCount, failCount))
+        end
+
         if failCount > 0 then
+            local extra = debugDir and ("\n\nОтладка сохранена в:\n" .. debugDir) or ""
             LrDialogs.message(
                 "Film Border Auto-Crop",
-                string.format("Обработано: %d\nОшибок: %d\n\nПоследняя ошибка:\n%s", okCount, failCount, tostring(lastErr)),
+                string.format("Обработано: %d\nОшибок: %d\n\nПоследняя ошибка:\n%s%s", okCount, failCount, tostring(lastErr), extra),
                 "warning"
+            )
+        elseif debugDir then
+            LrDialogs.message(
+                "Film Border Auto-Crop",
+                string.format("Готово! Обработано фото: %d\n\nФайлы отладки и debug.log сохранены в:\n%s", okCount, debugDir),
+                "info"
             )
         elseif okCount > 1 then
             LrDialogs.showBezel(string.format("Рамка выровнена: %d фото", okCount), 2.5)
