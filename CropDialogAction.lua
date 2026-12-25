@@ -20,6 +20,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
     props.bwContrast = prefs.bwContrast
     props.bwBrightness = prefs.bwBrightness
     props.autoRotate = prefs.autoRotate
+    props.debugMode = prefs.debugMode
     props.pythonPath = prefs.pythonPath
 
     local f = LrView.osFactory()
@@ -94,6 +95,18 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
                     key = "bwMode",
                     transform = function(v) return v ~= "crop_only" end,
                 },
+            },
+        },
+
+        f:row {
+            f:static_text {
+                title = "Отладка:",
+                width = 170,
+                alignment = "right",
+            },
+            f:checkbox {
+                title = "Сохранять лог и превью разметки в %TEMP%\\FilmBorderCrop_Debug",
+                value = bind "debugMode",
             },
         },
 
@@ -249,6 +262,18 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
             },
         },
 
+        f:row {
+            f:static_text {
+                title = "Отладка:",
+                width = 170,
+                alignment = "right",
+            },
+            f:checkbox {
+                title = "Сохранять лог и превью разметки в %TEMP%\\FilmBorderCrop_Debug",
+                value = bind "debugMode",
+            },
+        },
+
         f:separator { fill_horizontal = 1 },
 
         f:static_text {
@@ -277,6 +302,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
         prefs.bwContrast = props.bwContrast
         prefs.bwBrightness = props.bwBrightness
         prefs.autoRotate = props.autoRotate
+        prefs.debugMode = props.debugMode
         prefs.pythonPath = props.pythonPath
 
         Core.runOnSelection({
@@ -291,6 +317,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
             bwContrast = props.bwContrast,
             bwBrightness = props.bwBrightness,
             autoRotate = props.autoRotate,
+            debugMode = props.debugMode,
             pythonPath = props.pythonPath,
         })
     end
