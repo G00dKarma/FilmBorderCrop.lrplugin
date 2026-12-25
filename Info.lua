@@ -4,7 +4,7 @@ return {
     LrToolkitIdentifier = "com.antigravity.filmbordercrop",
     LrPluginName = "Film Border & B&W Lab",
 
-    VERSION = { major = 2, minor = 1, revision = 0, build = 1 },
+    VERSION = { major = 2, minor = 1, revision = 0, build = 2 },
 
     LrLibraryMenuItems = {
         {
