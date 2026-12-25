@@ -401,9 +401,19 @@ def detect_film_frame(
     for side in ("top", "bottom", "left", "right"):
         u, s, strengths = _sample_edge_points(gray, side, dark_thresh)
         slope, intercept, inliers = _ransac_line(u, s, max_slope=max_slope, tol_px=tol_px)
-        sides_data[side] = (u, s, strengths, slope, intercept, inliers)
-
         inlier_count = int(inliers.sum())
+
+        # Sensitive low-contrast fallback for washed-out high-key / low-key edges
+        if inlier_count < 14:
+            low_thresh = max(4.0, black_floor + max(6.0, 0.45 * (dark_thresh - black_floor)))
+            if low_thresh < dark_thresh - 2.0:
+                u2, s2, st2 = _sample_edge_points(gray, side, low_thresh)
+                sl2, ic2, inl2 = _ransac_line(u2, s2, max_slope=max_slope, tol_px=tol_px)
+                if int(inl2.sum()) > inlier_count:
+                    u, s, strengths, slope, intercept, inliers = u2, s2, st2, sl2, ic2, inl2
+                    inlier_count = int(inliers.sum())
+
+        sides_data[side] = (u, s, strengths, slope, intercept, inliers)
         if inlier_count >= 6:
             # Convert each side's slope into clockwise frame tilt angle (degrees):
             # - top: s = y, u = x => dy/dx = slope => tilt = +atan(slope)
@@ -525,11 +535,19 @@ def detect_film_frame(
     y_span_lo = max(0.0, y_top_0 + tan_t * cx_work)
     y_span_hi = min(float(h - 1), y_bot_0 + tan_t * cx_work)
 
+    sprocket_ceil = min(247.0, film_base + 18.0) if is_negative else 999.0
+
+    def _is_rebate_px(y_idx: int, x_idx: int) -> bool:
+        if float(gray[y_idx, x_idx]) > rebate_limit:
+            return False
+        if is_negative and float(raw_gray[y_idx, x_idx]) > sprocket_ceil:
+            return False
+        return True
+
     def _avail_rebate(
         side_name: str, line_slope: float, line_offset: float, is_end: bool, u_lo: float, u_hi: float
     ) -> float:
         s_coords = []
-        rebate_limit = dark_thresh + 12.0
         pad = max(4.0, (u_hi - u_lo) * 0.03)
         us = np.linspace(u_lo + pad, u_hi - pad, 32) if (u_hi - u_lo) > 2 * pad + 4 else np.array([(u_lo + u_hi) * 0.5])
         if side_name in ("top", "bottom"):
@@ -540,7 +558,7 @@ def detect_film_frame(
                     start_k = min(h - 1, max(0, s0 - 3))
                     cnt = 0
                     for k in range(start_k, -1, -1):
-                        if gray[k, ui] <= rebate_limit:
+                        if _is_rebate_px(k, ui):
                             cnt += 1
                         else:
                             break
@@ -549,7 +567,7 @@ def detect_film_frame(
                     start_k = min(h - 1, max(0, s0 + 3))
                     cnt = 0
                     for k in range(start_k, h):
-                        if gray[k, ui] <= rebate_limit:
+                        if _is_rebate_px(k, ui):
                             cnt += 1
                         else:
                             break
@@ -562,7 +580,7 @@ def detect_film_frame(
                     start_k = min(w - 1, max(0, s0 - 3))
                     cnt = 0
                     for k in range(start_k, -1, -1):
-                        if gray[ui, k] <= rebate_limit:
+                        if _is_rebate_px(ui, k):
                             cnt += 1
                         else:
                             break
@@ -571,7 +589,7 @@ def detect_film_frame(
                     start_k = min(w - 1, max(0, s0 + 3))
                     cnt = 0
                     for k in range(start_k, w):
-                        if gray[ui, k] <= rebate_limit:
+                        if _is_rebate_px(ui, k):
                             cnt += 1
                         else:
                             break
@@ -581,6 +599,7 @@ def detect_film_frame(
         raw_avail = float(np.percentile(s_coords, 5)) / scale
         return max(0.0, raw_avail - 1.5)
 
+    rebate_limit = dark_thresh + 12.0
     border_top = max(0.0, _avail_rebate("top", tan_t, y_top_0, False, x_span_lo, x_span_hi) * cos_t)
     border_bot = max(0.0, _avail_rebate("bottom", tan_t, y_bot_0, True, x_span_lo, x_span_hi) * cos_t)
     border_left = max(0.0, _avail_rebate("left", -tan_t, x_left_0, False, y_span_lo, y_span_hi) * cos_t)
@@ -588,6 +607,21 @@ def detect_film_frame(
 
     total_inliers = n_top + n_bot + n_left + n_right
     confidence = min(1.0, total_inliers / (56.0 * 4.0 * 0.75))
+
+    # Guard against full-bleed borderless photos being mistakenly cropped at internal shadows
+    edge_px = max(2, min(8, int(min(h, w) * 0.01)))
+    outer_strips = [
+        gray[:edge_px, :],
+        gray[h - edge_px :, :],
+        gray[:, :edge_px],
+        gray[:, w - edge_px :],
+    ]
+    dark_flat_sides = sum(
+        1
+        for st in outer_strips
+        if float(np.median(st)) <= 45.0 and float(np.std(st)) <= 22.0
+    )
+    has_border = bool(is_negative or dark_flat_sides >= 2)
 
     return {
         "width": w_orig,
@@ -608,6 +642,7 @@ def detect_film_frame(
         "inliers": {"top": n_top, "bottom": n_bot, "left": n_left, "right": n_right},
         "dark_thresh": round(dark_thresh, 2),
         "confidence": round(confidence, 3),
+        "has_border": has_border,
         "is_negative": is_negative,
         "film_base": round(film_base, 2),
         "_raw_gray": raw_gray,
@@ -627,6 +662,19 @@ def compute_crop_with_even_border(
     """Compute visual & Lightroom AB-space crop coordinates with equal borders."""
     w = float(det["width"])
     h = float(det["height"])
+    if not det.get("has_border", True):
+        # Preserve full borderless photo without cropping internal dark shadows
+        lr_l, lr_t, lr_r, lr_b = _visual_to_lr_ab(0.0, 0.0, 1.0, 1.0, orientation)
+        aspect = max(w, h) / max(1.0, min(w, h))
+        fmt = ("120" if aspect <= 1.22 else "35mm") if film_format == "auto" else film_format
+        return {
+            "border_px": 0.0,
+            "frame_aspect": round(aspect, 3),
+            "detected_format": "120" if aspect <= 1.22 else "35mm",
+            "applied_format": fmt,
+            "crop_visual": {"CropLeft": 0.0, "CropTop": 0.0, "CropRight": 1.0, "CropBottom": 1.0, "CropAngle": 0.0},
+            "crop_lr": {"CropLeft": round(lr_l, 6), "CropTop": round(lr_t, 6), "CropRight": round(lr_r, 6), "CropBottom": round(lr_b, 6), "CropAngle": 0.0},
+        }
     cx = float(det["cx"])
     cy = float(det["cy"])
     fw = float(det["frame_w"])
