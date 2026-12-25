@@ -883,12 +883,29 @@ def compute_crop_with_even_border(
     """Compute visual & Lightroom AB-space crop coordinates with equal borders."""
     w = float(det["width"])
     h = float(det["height"])
+    if border_mode == "no_crop":
+        # Preserve existing crop bounds; only output tilt angle (if film border found) and rotation
+        tilt = float(det["frame_tilt_deg"]) if (straighten and det.get("has_border", False)) else 0.0
+        lr_l, lr_t, lr_r, lr_b = _visual_to_lr_ab(0.0, 0.0, 1.0, 1.0, orientation)
+        aspect = max(w, h) / max(1.0, min(w, h))
+        fmt = ("120" if aspect <= 1.22 else "35mm") if film_format == "auto" else film_format
+        return {
+            "apply_crop_box": False,
+            "border_px": 0.0,
+            "frame_aspect": round(aspect, 3),
+            "detected_format": "120" if aspect <= 1.22 else "35mm",
+            "applied_format": fmt,
+            "crop_visual": {"CropLeft": 0.0, "CropTop": 0.0, "CropRight": 1.0, "CropBottom": 1.0, "CropAngle": round(tilt, 4)},
+            "crop_lr": {"CropLeft": round(lr_l, 6), "CropTop": round(lr_t, 6), "CropRight": round(lr_r, 6), "CropBottom": round(lr_b, 6), "CropAngle": round(tilt, 4)},
+        }
+
     if not det.get("has_border", True):
         # Preserve full borderless photo without cropping internal dark shadows
         lr_l, lr_t, lr_r, lr_b = _visual_to_lr_ab(0.0, 0.0, 1.0, 1.0, orientation)
         aspect = max(w, h) / max(1.0, min(w, h))
         fmt = ("120" if aspect <= 1.22 else "35mm") if film_format == "auto" else film_format
         return {
+            "apply_crop_box": True,
             "border_px": 0.0,
             "frame_aspect": round(aspect, 3),
             "detected_format": "120" if aspect <= 1.22 else "35mm",
@@ -919,7 +936,10 @@ def compute_crop_with_even_border(
     borders = det["detected_borders_px"]
     min_avail = min(borders["top"], borders["bottom"], borders["left"], borders["right"])
 
-    if border_mode == "match_min":
+    if border_mode == "crop_out":
+        # Inset ~0.25% past the detected frame boundary so zero black rebate remains
+        border_px = -max(1.5, min(short_side * 0.05, short_side * 0.0025))
+    elif border_mode == "match_min":
         # Keep the narrowest existing clean film border
         border_px = max(0.0, min_avail)
     else:
@@ -1036,6 +1056,7 @@ def compute_crop_with_even_border(
     )
 
     return {
+        "apply_crop_box": True,
         "border_px": round(border_px, 2),
         "frame_aspect": round(frame_aspect, 3),
         "detected_format": detected_format,
@@ -1274,6 +1295,7 @@ def _write_kv_file(path: str, data: dict[str, Any]) -> None:
     if data.get("ok"):
         lr = data["crop_lr"]
         lines.append("ok=1")
+        lines.append(f"apply_crop_box={1 if data.get('apply_crop_box', True) else 0}")
         lines.append(f"CropLeft={lr['CropLeft']}")
         lines.append(f"CropTop={lr['CropTop']}")
         lines.append(f"CropRight={lr['CropRight']}")
@@ -1299,7 +1321,7 @@ def _write_kv_file(path: str, data: dict[str, Any]) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Detect film border and compute even crop.")
     parser.add_argument("image_path", help="Path to preview JPEG/image file")
-    parser.add_argument("--border-mode", choices=["fixed", "match_min"], default="fixed")
+    parser.add_argument("--border-mode", choices=["fixed", "match_min", "crop_out", "no_crop"], default="fixed")
     parser.add_argument("--border-pct", type=float, default=1.5, help="Border width in %% of short side")
     parser.add_argument("--straighten", type=int, default=1, help="1 to auto-straighten tilt, 0 to skip")
     parser.add_argument("--max-angle", type=float, default=6.0, help="Max tilt angle in degrees")

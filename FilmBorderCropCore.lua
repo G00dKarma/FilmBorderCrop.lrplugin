@@ -156,6 +156,40 @@ local function shEscapeSingleQuote(str)
     return "'" .. string.gsub(tostring(str), "'", "'\\''") .. "'"
 end
 
+local function fileSizeBytes(path)
+    if not path or not LrFileUtils.exists(path) then
+        return 0
+    end
+    local attrs = LrFileUtils.fileAttributes(path)
+    if attrs and attrs.fileSize then
+        return tonumber(attrs.fileSize) or 0
+    end
+    return 0
+end
+
+local function readTailText(path, maxChars)
+    local f = io.open(path, "r")
+    if not f then return "" end
+    local content = f:read("*all") or ""
+    f:close()
+    if #content > maxChars then
+        return string.sub(content, #content - maxChars + 1)
+    end
+    return content
+end
+
+function Core.getPendingDownloadBytes()
+    local total = 0
+    local tempDir = LrPathUtils.getStandardFilePath("temp")
+    total = total + fileSizeBytes(LrPathUtils.child(tempDir, "fbc_engine_win.zip"))
+    total = total + fileSizeBytes(LrPathUtils.child(tempDir, "fbc_engine_mac.tar.gz"))
+
+    local pluginTmp = joinPath(_PLUGIN.path, "models", MODEL_FILENAME .. ".tmp")
+    local appTmp = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", "models", MODEL_FILENAME .. ".tmp")
+    total = total + math.max(fileSizeBytes(pluginTmp), fileSizeBytes(appTmp))
+    return total
+end
+
 function Core.installEngine(statusCb, forceDownload)
     if not forceDownload then
         local existing = findStandaloneBinary()
@@ -172,32 +206,45 @@ function Core.installEngine(statusCb, forceDownload)
 
     local tempDir = LrPathUtils.getStandardFilePath("temp")
     if statusCb then
-        statusCb("Загрузка автономного движка (без Python)...")
+        statusCb("Загрузка движка (~44 МБ)")
     end
 
     if WIN_ENV then
         local zipPath = LrPathUtils.child(tempDir, "fbc_engine_win.zip")
         local stageDir = LrPathUtils.child(tempDir, "fbc_engine_stage")
         local psPath = LrPathUtils.child(tempDir, "fbc_install_engine.ps1")
+        local logPath = LrPathUtils.child(tempDir, "fbc_install_engine.log")
         local psBody = table.concat({
             "$ErrorActionPreference = 'Stop'",
             "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
-            "$ProgressPreference = 'SilentlyContinue'",
             string.format("$url = '%s'", psEscapeSingleQuote(ENGINE_WIN_URL)),
             string.format("$zip = '%s'", psEscapeSingleQuote(zipPath)),
             string.format("$stage = '%s'", psEscapeSingleQuote(stageDir)),
             string.format("$dest = '%s'", psEscapeSingleQuote(destDir)),
             string.format("$exe = '%s'", psEscapeSingleQuote(destExe)),
-            "if (Test-Path $zip) { Remove-Item -Force $zip }",
-            "if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }",
-            "Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip",
-            "Expand-Archive -Path $zip -DestinationPath $stage -Force",
-            "$found = Get-ChildItem -Path $stage -Filter 'film_crop_detector.exe' -Recurse | Select-Object -First 1",
-            "if (-not $found) { throw 'film_crop_detector.exe missing in archive' }",
-            "New-Item -ItemType Directory -Force -Path $dest | Out-Null",
-            "Copy-Item -Path $found.FullName -Destination $exe -Force",
-            "Remove-Item -Force $zip -ErrorAction SilentlyContinue",
-            "Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue",
+            string.format("$log = '%s'", psEscapeSingleQuote(logPath)),
+            "try {",
+            "  if (Test-Path $zip) { Remove-Item -Force $zip }",
+            "  if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }",
+            "  $curl = Get-Command curl.exe -ErrorAction SilentlyContinue",
+            "  if ($curl) {",
+            "    & $curl.Source -fL --retry 3 --connect-timeout 20 -sS $url -o $zip 2>$log",
+            "    if ($LASTEXITCODE -ne 0) { throw (Get-Content $log -Raw) }",
+            "  } else {",
+            "    $wc = New-Object System.Net.WebClient",
+            "    $wc.DownloadFile($url, $zip)",
+            "  }",
+            "  Expand-Archive -Path $zip -DestinationPath $stage -Force",
+            "  $found = Get-ChildItem -Path $stage -Filter 'film_crop_detector.exe' -Recurse | Select-Object -First 1",
+            "  if (-not $found) { throw 'film_crop_detector.exe missing in archive' }",
+            "  New-Item -ItemType Directory -Force -Path $dest | Out-Null",
+            "  Copy-Item -Path $found.FullName -Destination $exe -Force",
+            "  Remove-Item -Force $zip -ErrorAction SilentlyContinue",
+            "  Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue",
+            "} catch {",
+            "  $_ | Out-String | Set-Content -Path $log -Encoding UTF8",
+            "  exit 1",
+            "}",
         }, "\r\n")
 
         local f = io.open(psPath, "w")
@@ -207,11 +254,14 @@ function Core.installEngine(statusCb, forceDownload)
         f:write(psBody)
         f:close()
 
+        if LrFileUtils.exists(logPath) then LrFileUtils.delete(logPath) end
         local cmd = string.format('""powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s""', psPath)
         local code = LrTasks.execute(cmd)
+        local errDetail = readTailText(logPath, 500)
         if LrFileUtils.exists(psPath) then LrFileUtils.delete(psPath) end
         if code ~= 0 or not LrFileUtils.exists(destExe) then
-            return false, "Не удалось скачать или распаковать движок (код " .. tostring(code) .. "). Проверьте интернет или скачайте вручную с GitHub Releases."
+            local extra = (errDetail ~= "") and ("\n\nДетали:\n" .. errDetail) or ""
+            return false, "Не удалось скачать или распаковать движок (код " .. tostring(code) .. ")." .. extra
         end
         return true, destExe
     else
@@ -248,23 +298,36 @@ function Core.installModel(statusCb, forceDownload)
     LrFileUtils.createAllDirectories(modelsDir)
 
     if statusCb then
-        statusCb("Загрузка ИИ-модели автоповорота (~80 МБ)...")
+        statusCb("Загрузка ИИ-модели (~80 МБ)")
     end
 
     local tempDir = LrPathUtils.getStandardFilePath("temp")
     if WIN_ENV then
         local psPath = LrPathUtils.child(tempDir, "fbc_install_model.ps1")
+        local logPath = LrPathUtils.child(tempDir, "fbc_install_model.log")
         local psBody = table.concat({
             "$ErrorActionPreference = 'Stop'",
             "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
-            "$ProgressPreference = 'SilentlyContinue'",
             string.format("$url = '%s'", psEscapeSingleQuote(MODEL_URL)),
             string.format("$tmp = '%s'", psEscapeSingleQuote(tmpModel)),
             string.format("$dest = '%s'", psEscapeSingleQuote(destModel)),
-            "if (Test-Path $tmp) { Remove-Item -Force $tmp }",
-            "Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp",
-            "if ((Get-Item $tmp).Length -lt 10000000) { throw 'Downloaded model looks incomplete' }",
-            "Move-Item -Path $tmp -Destination $dest -Force",
+            string.format("$log = '%s'", psEscapeSingleQuote(logPath)),
+            "try {",
+            "  if (Test-Path $tmp) { Remove-Item -Force $tmp }",
+            "  $curl = Get-Command curl.exe -ErrorAction SilentlyContinue",
+            "  if ($curl) {",
+            "    & $curl.Source -fL --retry 3 --connect-timeout 20 -sS $url -o $tmp 2>$log",
+            "    if ($LASTEXITCODE -ne 0) { throw (Get-Content $log -Raw) }",
+            "  } else {",
+            "    $wc = New-Object System.Net.WebClient",
+            "    $wc.DownloadFile($url, $tmp)",
+            "  }",
+            "  if ((Get-Item $tmp).Length -lt 10000000) { throw 'Downloaded model looks incomplete' }",
+            "  Move-Item -Path $tmp -Destination $dest -Force",
+            "} catch {",
+            "  $_ | Out-String | Set-Content -Path $log -Encoding UTF8",
+            "  exit 1",
+            "}",
         }, "\r\n")
 
         local f = io.open(psPath, "w")
@@ -274,11 +337,14 @@ function Core.installModel(statusCb, forceDownload)
         f:write(psBody)
         f:close()
 
+        if LrFileUtils.exists(logPath) then LrFileUtils.delete(logPath) end
         local cmd = string.format('""powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s""', psPath)
         local code = LrTasks.execute(cmd)
+        local errDetail = readTailText(logPath, 500)
         if LrFileUtils.exists(psPath) then LrFileUtils.delete(psPath) end
         if code ~= 0 or not LrFileUtils.exists(destModel) then
-            return false, "Не удалось скачать ИИ-модель (код " .. tostring(code) .. ")."
+            local extra = (errDetail ~= "") and ("\n\nДетали:\n" .. errDetail) or ""
+            return false, "Не удалось скачать ИИ-модель (код " .. tostring(code) .. ")." .. extra
         end
         return true, destModel
     else
@@ -801,23 +867,31 @@ function Core.runOnSelection(opts)
                 if LrFileUtils.exists(kvPath) then LrFileUtils.delete(kvPath) end
 
                 if exitCode == 0 and kv and kv.ok == "1" then
+                    local applyCropBox = (kv.apply_crop_box ~= "0")
                     local cropLeft = tonumber(kv.CropLeft)
                     local cropTop = tonumber(kv.CropTop)
                     local cropRight = tonumber(kv.CropRight)
                     local cropBottom = tonumber(kv.CropBottom)
                     local cropAngle = tonumber(kv.CropAngle) or 0.0
 
-                    if cropLeft and cropTop and cropRight and cropBottom
-                        and cropRight > cropLeft and cropBottom > cropTop then
-                        local settingsToApply = {
-                            CropLeft = cropLeft,
-                            CropTop = cropTop,
-                            CropRight = cropRight,
-                            CropBottom = cropBottom,
-                            CropAngle = cropAngle,
-                            CropConstrainAspectRatio = false,
-                            CropConstrainToWarp = 0,
-                        }
+                    local validCrop = (not applyCropBox) or (
+                        cropLeft and cropTop and cropRight and cropBottom
+                        and cropRight > cropLeft and cropBottom > cropTop
+                    )
+
+                    if validCrop then
+                        local settingsToApply = {}
+                        if applyCropBox then
+                            settingsToApply.CropLeft = cropLeft
+                            settingsToApply.CropTop = cropTop
+                            settingsToApply.CropRight = cropRight
+                            settingsToApply.CropBottom = cropBottom
+                            settingsToApply.CropAngle = cropAngle
+                            settingsToApply.CropConstrainAspectRatio = false
+                            settingsToApply.CropConstrainToWarp = 0
+                        elseif opts.straighten and math.abs(cropAngle) > 0.02 then
+                            settingsToApply.CropAngle = cropAngle
+                        end
 
                         local convertedNow = false
                         if kv.ToneCurvePV2012 and kv.ToneCurvePV2012 ~= "" then
@@ -847,11 +921,18 @@ function Core.runOnSelection(opts)
                         end
 
                         local rotateCw = tonumber(kv.rotate_cw) or 0
-                        local historyLabel = convertedNow and "B&W Film Convert & Auto-Crop" or "Auto Film Border Crop"
-                        local writeRes = catalog:withWriteAccessDo(historyLabel, function()
-                            photo:applyDevelopSettings(settingsToApply, historyLabel)
-                            applyPhotoRotation(catalog, photo, photos, safePerPhotoRotate, rotateCw)
-                        end, { timeout = 10 })
+                        local hasDevelopEdits = (next(settingsToApply) ~= nil)
+                        local historyLabel = convertedNow and "B&W Film Convert & Auto-Crop"
+                            or (applyCropBox and "Auto Film Border Crop" or "Auto Straighten & Rotate")
+                        local writeRes = "executed"
+                        if hasDevelopEdits or rotateCw ~= 0 then
+                            writeRes = catalog:withWriteAccessDo(historyLabel, function()
+                                if hasDevelopEdits then
+                                    photo:applyDevelopSettings(settingsToApply, historyLabel)
+                                end
+                                applyPhotoRotation(catalog, photo, photos, safePerPhotoRotate, rotateCw)
+                            end, { timeout = 10 })
+                        end
 
                         if writeRes == "executed" then
                             local makePositiveCopy = (convertedNow or alreadyInverted)
@@ -945,6 +1026,10 @@ function Core.runOnSelection(opts)
             local actionLabel
             if lastCreatedPos then
                 actionLabel = (opts.outputMode == "tiff_positive") and "Позитив TIFF 16-bit" or "Позитив JPEG"
+            elseif opts.borderMode == "no_crop" then
+                actionLabel = "Выравнивание и поворот"
+            elseif opts.borderMode == "crop_out" then
+                actionLabel = "Обрезано без рамки"
             elseif lastConverted then
                 actionLabel = "Ч/Б инверсия + рамка"
             else

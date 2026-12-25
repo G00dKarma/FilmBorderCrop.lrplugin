@@ -144,26 +144,32 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
                 value = bind "filmFormat",
                 items = {
                     { title = "Авто (тип 35 / тип 120 → 1:1)", value = "auto" },
-                    { title = "Тип 35 (свободные пропорции)", value = "35mm" },
+                    { title = "Тип 35 (пропорции 3:2)", value = "35mm" },
                     { title = "Тип 120 (всегда 1:1)", value = "120" },
                 },
-                width = 250,
+                width = 270,
+                enabled = bind {
+                    key = "borderMode",
+                    transform = function(v) return v ~= "no_crop" end,
+                },
             },
         },
 
         f:row {
             f:static_text {
-                title = "Режим ширины рамки:",
+                title = "Рамка / Кадрирование:",
                 width = 170,
                 alignment = "right",
             },
             f:popup_menu {
                 value = bind "borderMode",
                 items = {
-                    { title = "Заданная ширина (% от кадра)", value = "fixed" },
-                    { title = "По самому узкому краю плёнки", value = "match_min" },
+                    { title = "Оставлять ровную рамку (% от кадра)", value = "fixed" },
+                    { title = "Оставлять рамку по самому узкому краю", value = "match_min" },
+                    { title = "Убрать рамку (обрезать чёрные поля)", value = "crop_out" },
+                    { title = "Не кадрировать (только наклон и поворот)", value = "no_crop" },
                 },
-                width = 250,
+                width = 270,
             },
         },
 
@@ -198,24 +204,24 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
 
         f:row {
             f:static_text {
-                title = "Авто-выравнивание:",
+                title = "Выравнивание наклона:",
                 width = 170,
                 alignment = "right",
             },
             f:checkbox {
-                title = "Исправлять наклон рамки при пересъёмке",
+                title = "Исправлять наклон кадра по границе плёнки",
                 value = bind "straighten",
             },
         },
 
         f:row {
             f:static_text {
-                title = "Авто-поворот кадра:",
+                title = "Поворот верхом вверх:",
                 width = 170,
                 alignment = "right",
             },
             f:checkbox {
-                title = "Поворачивать на 90°/180°/270°, если понятно где верх",
+                title = "Авто-поворот 90°/180°/270° (по горизонтали/вертикали)",
                 value = bind "autoRotate",
             },
         },
