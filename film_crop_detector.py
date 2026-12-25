@@ -230,19 +230,30 @@ def _estimate_film_base(raw_gray: np.ndarray) -> float:
 def _is_likely_negative(raw_gray: np.ndarray) -> bool:
     """Heuristic check whether raw_gray is an uninverted negative."""
     h, w = raw_gray.shape
-    # 1) Direct bright film rebate on outermost 1% of top/bottom
+    # 1) Direct bright, relatively uniform film rebate on BOTH opposing outer 1% strips
+    #    (avoids false positives on positive landscapes with white sky along one edge).
     edge = max(2, min(10, int(min(h, w) * 0.01)))
     x0, x1 = int(w * 0.25), int(w * 0.75)
-    top_med = float(np.median(raw_gray[:edge, x0:x1]))
-    bot_med = float(np.median(raw_gray[h - edge :, x0:x1]))
-    if max(top_med, bot_med) > 110.0:
+    y0, y1 = int(h * 0.25), int(h * 0.75)
+    t_strip = raw_gray[:edge, x0:x1]
+    b_strip = raw_gray[h - edge :, x0:x1]
+    l_strip = raw_gray[y0:y1, :edge]
+    r_strip = raw_gray[y0:y1, w - edge :]
+
+    top_med, top_std = float(np.median(t_strip)), float(np.std(t_strip))
+    bot_med, bot_std = float(np.median(b_strip)), float(np.std(b_strip))
+    left_med, left_std = float(np.median(l_strip)), float(np.std(l_strip))
+    right_med, right_std = float(np.median(r_strip)), float(np.std(r_strip))
+
+    if min(top_med, bot_med) > 125.0 and min(top_std, bot_std) < 25.0:
+        return True
+    if min(left_med, right_med) > 125.0 and min(left_std, right_std) < 25.0:
         return True
 
     # 2) Scan wrapped by a thin black holder on all 4 sides: look for a flat
     #    bright film-rebate plateau (> 130, low std) in the outer 22% of >= 3 sides.
     max_y = max(10, int(h * 0.22))
     max_x = max(10, int(w * 0.22))
-    y0, y1 = int(h * 0.25), int(h * 0.75)
     bands = [
         raw_gray[:max_y, x0:x1],
         raw_gray[h - max_y :, x0:x1],
@@ -394,6 +405,15 @@ def detect_film_frame(
     max_slope = math.tan(math.radians(max_angle_deg))
     tol_px = max(2.2, min(h, w) * 0.004)
 
+    # Local outer border floor per side to handle lifted/matte black film borders on some edges
+    side_edge_d = max(4, min(14, int(min(h, w) * 0.012)))
+    side_strips = {
+        "top": gray[:side_edge_d, int(w * 0.15) : int(w * 0.85)],
+        "bottom": gray[h - side_edge_d :, int(w * 0.15) : int(w * 0.85)],
+        "left": gray[int(h * 0.15) : int(h * 0.85), :side_edge_d],
+        "right": gray[int(h * 0.15) : int(h * 0.85), w - side_edge_d :],
+    }
+
     # Sample all 4 sides and fit independent RANSAC lines
     sides_data: dict[str, tuple[np.ndarray, np.ndarray, np.ndarray, float, float, np.ndarray]] = {}
     side_candidates: dict[str, dict[str, float]] = {}
@@ -412,6 +432,31 @@ def detect_film_frame(
                 if int(inl2.sum()) > inlier_count:
                     u, s, strengths, slope, intercept, inliers = u2, s2, st2, sl2, ic2, inl2
                     inlier_count = int(inliers.sum())
+
+        # Lifted-black matte border fallback when one side's outer border is >= dark_thresh (e.g. 34..65)
+        if inlier_count < 20:
+            st_px = side_strips[side]
+            side_floor = float(np.percentile(st_px, 25))
+            side_iqr = float(np.percentile(st_px, 75) - np.percentile(st_px, 15))
+            if side_floor <= 72.0 and side_iqr <= 18.0:
+                side_thresh = float(
+                    np.clip(
+                        side_floor + max(10.0, 0.14 * max(20.0, ref_bright - side_floor)) + threshold_offset,
+                        dark_thresh + 3.0,
+                        115.0,
+                    )
+                )
+                if side_thresh > dark_thresh + 3.0:
+                    u3, s3, st3 = _sample_edge_points(gray, side, side_thresh)
+                    sl3, ic3, inl3 = _ransac_line(u3, s3, max_slope=max_slope, tol_px=tol_px)
+                    inl3_cnt = int(inl3.sum())
+                    # Accept lifted-threshold fit when it improves inliers and sits closer to perimeter
+                    if inl3_cnt > inlier_count and (
+                        inlier_count < 8
+                        or float(np.median(s3[inl3])) <= float(np.median(s[inliers])) + 4.0
+                    ):
+                        u, s, strengths, slope, intercept, inliers = u3, s3, st3, sl3, ic3, inl3
+                        inlier_count = inl3_cnt
 
         sides_data[side] = (u, s, strengths, slope, intercept, inliers)
         if inlier_count >= 6:
@@ -483,14 +528,71 @@ def detect_film_frame(
     x_left_0 = c_left
     x_right_0 = (w - 1.0) - c_right
 
-    # If one edge is washed out (e.g., white curtain touching border on a 120 1:1 scan)
-    # while the opposite edge and perpendicular axis are rock-solid, anchor the weak edge
-    # using the perpendicular 1:1 frame dimension so the square stays centered on the film.
+    # Guard against dark subjects touching an edge causing deep false crops when
+    # strong perimeter edges already establish the film boundary.
     sc_top = side_candidates.get("top", {}).get("score", 0.0)
     sc_bot = side_candidates.get("bottom", {}).get("score", 0.0)
     sc_left = side_candidates.get("left", {}).get("score", 0.0)
     sc_right = side_candidates.get("right", {}).get("score", 0.0)
+    scores_map = {"top": sc_top, "bottom": sc_bot, "left": sc_left, "right": sc_right}
+    inliers_map = {"top": n_top, "bottom": n_bot, "left": n_left, "right": n_right}
+    margins_map = {
+        "top": y_top_0 / max(1.0, float(h)),
+        "bottom": ((h - 1.0) - y_bot_0) / max(1.0, float(h)),
+        "left": x_left_0 / max(1.0, float(w)),
+        "right": ((w - 1.0) - x_right_0) / max(1.0, float(w)),
+    }
 
+    strong_perimeter = [
+        k for k in ("top", "bottom", "left", "right")
+        if inliers_map[k] >= 16 and scores_map[k] >= 28.0 and margins_map[k] <= 0.055
+    ]
+
+    img_aspect = max(w_orig, h_orig) / max(1.0, float(min(w_orig, h_orig)))
+    if img_aspect <= 1.12 and strong_perimeter:
+        # Square 120 canvas: clamp weak / deeply-intruding sides using symmetric strong border
+        # depth (unless 2 opposite sides are both strong and inset as a holder).
+        perim_est = float(np.median([margins_map[k] for k in strong_perimeter]))
+        for k in ("top", "bottom", "left", "right"):
+            weak_or_implausible = (
+                (inliers_map[k] < 16 or scores_map[k] < 28.0)
+                or (margins_map[k] > 0.085 and scores_map[k] < 0.45 * max(scores_map[s] for s in strong_perimeter))
+                or (len(strong_perimeter) >= 2 and margins_map[k] > 0.12)
+            )
+            if weak_or_implausible:
+                if k == "top":
+                    y_top_0 = perim_est * h
+                elif k == "bottom":
+                    y_bot_0 = (h - 1.0) - perim_est * h
+                elif k == "left":
+                    x_left_0 = perim_est * w
+                else:
+                    x_right_0 = (w - 1.0) - perim_est * w
+    elif len(strong_perimeter) >= 2:
+        # Rectangular scan where >=2 perimeter sides are crisp: guard against one weaker side
+        # jumping >10% into dark interior shadows (e.g. a dark tree trunk along an edge).
+        perim_est = float(np.median([margins_map[k] for k in strong_perimeter]))
+        max_strong_sc = max(scores_map[k] for k in strong_perimeter)
+        opposite = {"top": "bottom", "bottom": "top", "left": "right", "right": "left"}
+        for k in ("top", "bottom", "left", "right"):
+            opp = opposite[k]
+            if (
+                margins_map[k] > 0.09
+                and opp in strong_perimeter
+                and (scores_map[k] < 45.0 or scores_map[k] < 0.55 * max_strong_sc)
+            ):
+                if k == "top":
+                    y_top_0 = perim_est * h
+                elif k == "bottom":
+                    y_bot_0 = (h - 1.0) - perim_est * h
+                elif k == "left":
+                    x_left_0 = perim_est * w
+                else:
+                    x_right_0 = (w - 1.0) - perim_est * w
+
+    # If one edge of a 120 1:1 scan is washed out (e.g. white curtain touching border)
+    # inside a rectangular canvas while the opposite edge and perpendicular axis are rock-solid,
+    # anchor the weak edge using the perpendicular 1:1 frame dimension.
     raw_h = max(10.0, (y_bot_0 - y_top_0) * cos_t)
     raw_w = max(10.0, (x_right_0 - x_left_0) * cos_t)
     approx_aspect = max(raw_w, raw_h) / max(1.0, min(raw_w, raw_h))
@@ -619,9 +721,12 @@ def detect_film_frame(
     dark_flat_sides = sum(
         1
         for st in outer_strips
-        if float(np.median(st)) <= 45.0 and float(np.std(st)) <= 22.0
+        if float(np.median(st)) <= 65.0 and float(np.std(st)) <= 24.0
     )
-    has_border = bool(is_negative or dark_flat_sides >= 2)
+    max_inliers = max(n_top, n_bot, n_left, n_right)
+    best_score = max(sc_top, sc_bot, sc_left, sc_right)
+    has_strong_anchor = (max_inliers >= 16 and best_score >= 25.0)
+    has_border = bool((is_negative or dark_flat_sides >= 2) and has_strong_anchor)
 
     return {
         "width": w_orig,
