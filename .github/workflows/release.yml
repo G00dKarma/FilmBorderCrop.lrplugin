@@ -1,0 +1,130 @@
+name: Build & Release Standalone Engine
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2.3.0)"
+        required: true
+        default: "v2.3.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow numpy onnxruntime pyinstaller
+
+      - name: Build standalone Windows executable
+        run: |
+          pyinstaller --onefile --noconsole --name film_crop_detector `
+            --hidden-import onnxruntime `
+            --collect-all onnxruntime `
+            film_crop_detector.py
+
+      - name: Smoke test Windows binary
+        run: |
+          ./dist/film_crop_detector.exe docs/assets/120_before.jpg --auto-rotate 0 --out-kv smoke_win.txt
+          Get-Content smoke_win.txt
+          if (-not (Select-String -Path smoke_win.txt -Pattern '^ok=1$' -Quiet)) {
+            throw "Windows smoke test did not produce ok=1"
+          }
+
+      - name: Package Windows zip
+        run: |
+          Compress-Archive -Path dist/film_crop_detector.exe -DestinationPath film_crop_detector-win-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-x64
+          path: film_crop_detector-win-x64.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pillow numpy onnxruntime pyinstaller
+
+      - name: Build standalone macOS binary
+        run: |
+          pyinstaller --onefile --name film_crop_detector \
+            --hidden-import onnxruntime \
+            --collect-all onnxruntime \
+            film_crop_detector.py
+
+      - name: Smoke test macOS binary
+        run: |
+          ./dist/film_crop_detector docs/assets/120_before.jpg --auto-rotate 0 --out-kv smoke_mac.txt
+          cat smoke_mac.txt
+          grep -q '^ok=1$' smoke_mac.txt
+
+      - name: Package macOS tarball
+        run: |
+          tar -czf film_crop_detector-macos.tar.gz -C dist film_crop_detector
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: film_crop_detector-macos.tar.gz
+
+  release:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Package clean Lightroom plugin zip
+        run: |
+          mkdir -p FilmBorderCrop.lrplugin
+          cp Info.lua FilmBorderCropCore.lua CropDialogAction.lua QuickCropAction.lua PluginInfoProvider.lua \
+             film_crop_detector.py setup_env.py install.bat requirements.txt LICENSE README.md README.en.md \
+             FilmBorderCrop.lrplugin/
+          zip -r FilmBorderCrop.lrplugin.zip FilmBorderCrop.lrplugin
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_INPUT: ${{ github.event.inputs.tag }}
+        run: |
+          TAG="${TAG_INPUT:-${GITHUB_REF_NAME}}"
+          if [ -z "$TAG" ] || [ "$TAG" = "main" ]; then
+            TAG="v2.3.0"
+          fi
+          ASSETS=(
+            "FilmBorderCrop.lrplugin.zip"
+            "artifacts/win-x64/film_crop_detector-win-x64.zip"
+            "artifacts/macos-universal/film_crop_detector-macos.tar.gz"
+          )
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --clobber
+          else
+            gh release create "$TAG" "${ASSETS[@]}" \
+              --title "Film Border & B&W Lab $TAG" \
+              --generate-notes
+          fi

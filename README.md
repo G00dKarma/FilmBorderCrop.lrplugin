@@ -36,25 +36,26 @@
 
 ---
 
-## Быстрая установка
+## Быстрая установка (Python не требуется!)
 
 ### Требования
 - **Adobe Lightroom Classic** (Windows или macOS).
-- **Python 3.10+** в `PATH`.
+- Всё остальное (**автономный движок** и **ONNX-модель автоповорота**) плагин **скачивает автоматически** сам при добавлении в **Plug-in Manager** или первом запуске.
 
 ### Шаги
-1. Клонируйте или скачайте репозиторий в папку `FilmBorderCrop.lrplugin`:
-   ```bash
-   git clone https://github.com/G00dKarma/FilmBorderCrop.lrplugin.git
-   ```
-2. Запустите установщик внутри папки плагина:
-   - **Windows**: дважды кликните `install.bat` (создаст `.venv`, установит `pillow`, `numpy`, `onnxruntime` и скачает ONNX-модель ~80 МБ).
-   - **macOS / Linux**:
-     ```bash
-     python3 setup_env.py
-     ```
-     *(Без автоповорота `0/90/180/270°` можно пропустить загрузку модели: `python setup_env.py --no-model`.)*
+1. Скачайте **`FilmBorderCrop.lrplugin.zip`** со страницы [Releases](https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest) (или скачайте репозиторий как `FilmBorderCrop.lrplugin`).
+2. Распакуйте папку `FilmBorderCrop.lrplugin`.
 3. В **Lightroom Classic** откройте **File → Plug-in Manager... → Add** и выберите папку `FilmBorderCrop.lrplugin`.
+4. Плагин автоматически подтянет автономный движок для вашей ОС (статус и кнопка обновления всегда доступны прямо в **Plug-in Manager**). ИИ-модель автоповорота (~80 МБ) скачается автоматически при первом запуске с включённым автоповоротом.
+
+<details>
+<summary>Альтернатива для разработчиков (запуск через исходный Python / .venv)</summary>
+
+Если вы клонируете репозиторий для доработки кода, можете по-прежнему создать локальное `.venv`:
+- **Windows**: `install.bat`
+- **macOS / Linux**: `python3 setup_env.py`
+
+</details>
 
 ---
 

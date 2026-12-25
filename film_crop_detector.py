@@ -865,16 +865,48 @@ def _visual_to_lr_ab(
     return left, top, right, bottom
 
 
+MODEL_FILENAME = "orientation_model_v2_0.9882.onnx"
 _ORT_SESSION = None
 
 
-def _get_orientation_session():
+def _find_orientation_model(explicit_model_path: str | None = None) -> Path | None:
+    """Locate the ONNX orientation model across dev, PyInstaller, and AppData paths."""
+    candidates: list[Path] = []
+    if explicit_model_path:
+        candidates.append(Path(explicit_model_path))
+
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend([
+        exe_dir / "models" / MODEL_FILENAME,
+        exe_dir.parent / "models" / MODEL_FILENAME,
+        exe_dir.parent.parent / "models" / MODEL_FILENAME,
+        Path(__file__).resolve().parent / "models" / MODEL_FILENAME,
+    ])
+
+    import os
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        candidates.append(Path(appdata) / "FilmBorderCrop" / "models" / MODEL_FILENAME)
+    candidates.append(
+        Path.home() / "Library" / "Application Support" / "FilmBorderCrop" / "models" / MODEL_FILENAME
+    )
+
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _get_orientation_session(explicit_model_path: str | None = None):
     """Lazily load ONNX orientation classifier if available."""
     global _ORT_SESSION
     if _ORT_SESSION is not None:
         return _ORT_SESSION
-    model_path = Path(__file__).resolve().parent / "models" / "orientation_model_v2_0.9882.onnx"
-    if not model_path.is_file():
+    model_path = _find_orientation_model(explicit_model_path)
+    if model_path is None:
         return None
     try:
         import onnxruntime as ort
@@ -916,13 +948,14 @@ def _render_cropped_positive(
 def _detect_upright_rotation(
     pos_img: Image.Image,
     min_conf: float = 0.72,
+    model_path: str | None = None,
 ) -> tuple[int, float]:
     """Predict clockwise rotation (0, 90, 180, 270) needed to make photo upright.
 
     Returns (rotate_cw_deg, confidence). Only returns non-zero rotation when
     prediction confidence >= min_conf.
     """
-    sess = _get_orientation_session()
+    sess = _get_orientation_session(model_path)
     if sess is None:
         return 0, 0.0
 
@@ -1079,6 +1112,7 @@ def main() -> int:
     parser.add_argument("--auto-rotate-min-conf", type=float, default=0.72, help="Min confidence to apply 90/180/270 rotation")
     parser.add_argument("--is-inverted", type=int, default=-1, help="Hint from LrC: 1=already positive, 0=raw negative, -1=auto")
     parser.add_argument("--orientation", default="AB", help="Lightroom Develop orientation code")
+    parser.add_argument("--model-path", default=None, help="Optional explicit path to orientation ONNX model")
     parser.add_argument("--out-kv", default=None, help="Optional path to write key=value output")
     parser.add_argument("--debug-out", default=None, help="Optional path for debug overlay JPEG")
     parser.add_argument("--render-out", default=None, help="Optional path for cropped preview JPEG")
@@ -1139,7 +1173,9 @@ def main() -> int:
             if args.auto_rotate:
                 pos_preview = _render_cropped_positive(img, crop_info, tone_curve=tone_curve)
                 rotate_cw, rotate_conf = _detect_upright_rotation(
-                    pos_preview, min_conf=args.auto_rotate_min_conf
+                    pos_preview,
+                    min_conf=args.auto_rotate_min_conf,
+                    model_path=args.model_path,
                 )
 
             if args.debug_out or args.render_out:

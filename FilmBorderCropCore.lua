@@ -27,25 +27,272 @@ function Core.getDefaultPrefs()
     return prefs
 end
 
-local function findPythonExe(prefs)
-    if prefs.pythonPath and prefs.pythonPath ~= "" and LrFileUtils.exists(prefs.pythonPath) then
-        return prefs.pythonPath
+local ENGINE_WIN_URL = "https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest/download/film_crop_detector-win-x64.zip"
+local ENGINE_MAC_URL = "https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest/download/film_crop_detector-macos.tar.gz"
+local MODEL_URL = "https://huggingface.co/DuarteBarbosa/deep-image-orientation-detection/resolve/main/orientation_model_v2_0.9882.onnx"
+local MODEL_FILENAME = "orientation_model_v2_0.9882.onnx"
+
+local function joinPath(base, ...)
+    local p = base
+    for _, part in ipairs({ ... }) do
+        p = LrPathUtils.child(p, part)
+    end
+    return p
+end
+
+local function isDirWritable(dirPath)
+    LrFileUtils.createAllDirectories(dirPath)
+    local probe = LrPathUtils.child(dirPath, ".fbc_write_test")
+    local f = io.open(probe, "w")
+    if not f then
+        return false
+    end
+    f:write("ok")
+    f:close()
+    LrFileUtils.delete(probe)
+    return true
+end
+
+local function getStorageRoot()
+    local pluginBinTest = LrPathUtils.child(_PLUGIN.path, "bin")
+    if isDirWritable(pluginBinTest) then
+        return _PLUGIN.path
+    end
+    local appDataRoot = LrPathUtils.child(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop")
+    LrFileUtils.createAllDirectories(appDataRoot)
+    return appDataRoot
+end
+
+local function getBinaryRelPath()
+    if WIN_ENV then
+        return "bin", "win", "film_crop_detector.exe"
+    end
+    return "bin", "mac", "film_crop_detector"
+end
+
+local function findStandaloneBinary()
+    local b1, b2, b3 = getBinaryRelPath()
+    local pluginBin = joinPath(_PLUGIN.path, b1, b2, b3)
+    if LrFileUtils.exists(pluginBin) then
+        return pluginBin
+    end
+    local appDataBin = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", b1, b2, b3)
+    if LrFileUtils.exists(appDataBin) then
+        return appDataBin
+    end
+    return nil
+end
+
+local function findOrientationModel()
+    local pluginModel = joinPath(_PLUGIN.path, "models", MODEL_FILENAME)
+    if LrFileUtils.exists(pluginModel) then
+        return pluginModel
+    end
+    local appDataModel = joinPath(LrPathUtils.getStandardFilePath("appData"), "FilmBorderCrop", "models", MODEL_FILENAME)
+    if LrFileUtils.exists(appDataModel) then
+        return appDataModel
+    end
+    return nil
+end
+
+local function findVenvPython()
+    if WIN_ENV then
+        local pw = joinPath(_PLUGIN.path, ".venv", "Scripts", "pythonw.exe")
+        if LrFileUtils.exists(pw) then return pw end
+        local p = joinPath(_PLUGIN.path, ".venv", "Scripts", "python.exe")
+        if LrFileUtils.exists(p) then return p end
+    else
+        local p3 = joinPath(_PLUGIN.path, ".venv", "bin", "python3")
+        if LrFileUtils.exists(p3) then return p3 end
+    end
+    return nil
+end
+
+function Core.getInstallStatus()
+    local binaryPath = findStandaloneBinary()
+    local venvPython = findVenvPython()
+    local modelPath = findOrientationModel()
+    local storageRoot = getStorageRoot()
+    return {
+        hasBinary = binaryPath ~= nil,
+        binaryPath = binaryPath,
+        hasVenv = venvPython ~= nil,
+        venvPython = venvPython,
+        hasModel = modelPath ~= nil,
+        modelPath = modelPath,
+        storageRoot = storageRoot,
+    }
+end
+
+local function resolveRunner(prefs)
+    local binaryPath = findStandaloneBinary()
+    if binaryPath then
+        return { mode = "binary", exe = binaryPath }
     end
 
-    local venvPythonW = LrPathUtils.child(LrPathUtils.child(LrPathUtils.child(_PLUGIN.path, ".venv"), "Scripts"), "pythonw.exe")
-    if LrFileUtils.exists(venvPythonW) then
-        return venvPythonW
+    local scriptPath = LrPathUtils.child(_PLUGIN.path, "film_crop_detector.py")
+    if not LrFileUtils.exists(scriptPath) then
+        return nil
     end
 
-    local venvPython = LrPathUtils.child(LrPathUtils.child(LrPathUtils.child(_PLUGIN.path, ".venv"), "Scripts"), "python.exe")
-    if LrFileUtils.exists(venvPython) then
-        return venvPython
+    if prefs and prefs.pythonPath and prefs.pythonPath ~= "" and LrFileUtils.exists(prefs.pythonPath) then
+        return { mode = "python", exe = prefs.pythonPath, script = scriptPath }
+    end
+
+    local venvPython = findVenvPython()
+    if venvPython then
+        return { mode = "python", exe = venvPython, script = scriptPath }
+    end
+
+    return nil
+end
+
+local function psEscapeSingleQuote(str)
+    return string.gsub(tostring(str), "'", "''")
+end
+
+local function shEscapeSingleQuote(str)
+    return "'" .. string.gsub(tostring(str), "'", "'\\''") .. "'"
+end
+
+function Core.installEngine(statusCb, forceDownload)
+    if not forceDownload then
+        local existing = findStandaloneBinary()
+        if existing then
+            return true, existing
+        end
+    end
+
+    local root = getStorageRoot()
+    local b1, b2, b3 = getBinaryRelPath()
+    local destDir = joinPath(root, b1, b2)
+    local destExe = joinPath(destDir, b3)
+    LrFileUtils.createAllDirectories(destDir)
+
+    local tempDir = LrPathUtils.getStandardFilePath("temp")
+    if statusCb then
+        statusCb("Загрузка автономного движка (без Python)...")
     end
 
     if WIN_ENV then
-        return "pythonw.exe"
+        local zipPath = LrPathUtils.child(tempDir, "fbc_engine_win.zip")
+        local stageDir = LrPathUtils.child(tempDir, "fbc_engine_stage")
+        local psPath = LrPathUtils.child(tempDir, "fbc_install_engine.ps1")
+        local psBody = table.concat({
+            "$ErrorActionPreference = 'Stop'",
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
+            "$ProgressPreference = 'SilentlyContinue'",
+            string.format("$url = '%s'", psEscapeSingleQuote(ENGINE_WIN_URL)),
+            string.format("$zip = '%s'", psEscapeSingleQuote(zipPath)),
+            string.format("$stage = '%s'", psEscapeSingleQuote(stageDir)),
+            string.format("$dest = '%s'", psEscapeSingleQuote(destDir)),
+            string.format("$exe = '%s'", psEscapeSingleQuote(destExe)),
+            "if (Test-Path $zip) { Remove-Item -Force $zip }",
+            "if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }",
+            "Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $zip",
+            "Expand-Archive -Path $zip -DestinationPath $stage -Force",
+            "$found = Get-ChildItem -Path $stage -Filter 'film_crop_detector.exe' -Recurse | Select-Object -First 1",
+            "if (-not $found) { throw 'film_crop_detector.exe missing in archive' }",
+            "New-Item -ItemType Directory -Force -Path $dest | Out-Null",
+            "Copy-Item -Path $found.FullName -Destination $exe -Force",
+            "Remove-Item -Force $zip -ErrorAction SilentlyContinue",
+            "Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue",
+        }, "\r\n")
+
+        local f = io.open(psPath, "w")
+        if not f then
+            return false, "Не удалось создать временный скрипт установки"
+        end
+        f:write(psBody)
+        f:close()
+
+        local cmd = string.format('""powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s""', psPath)
+        local code = LrTasks.execute(cmd)
+        if LrFileUtils.exists(psPath) then LrFileUtils.delete(psPath) end
+        if code ~= 0 or not LrFileUtils.exists(destExe) then
+            return false, "Не удалось скачать или распаковать движок (код " .. tostring(code) .. "). Проверьте интернет или скачайте вручную с GitHub Releases."
+        end
+        return true, destExe
+    else
+        local tgzPath = LrPathUtils.child(tempDir, "fbc_engine_mac.tar.gz")
+        local cmd = table.concat({
+            "curl -fL --retry 3",
+            shEscapeSingleQuote(ENGINE_MAC_URL),
+            "-o", shEscapeSingleQuote(tgzPath),
+            "&& mkdir -p", shEscapeSingleQuote(destDir),
+            "&& tar -xzf", shEscapeSingleQuote(tgzPath), "-C", shEscapeSingleQuote(destDir),
+            "&& chmod +x", shEscapeSingleQuote(destExe),
+            "&& rm -f", shEscapeSingleQuote(tgzPath),
+        }, " ")
+        local code = LrTasks.execute(cmd)
+        if code ~= 0 or not LrFileUtils.exists(destExe) then
+            return false, "Не удалось скачать или распаковать движок macOS (код " .. tostring(code) .. ")."
+        end
+        return true, destExe
     end
-    return "python3"
+end
+
+function Core.installModel(statusCb, forceDownload)
+    if not forceDownload then
+        local existing = findOrientationModel()
+        if existing then
+            return true, existing
+        end
+    end
+
+    local root = getStorageRoot()
+    local modelsDir = LrPathUtils.child(root, "models")
+    local destModel = LrPathUtils.child(modelsDir, MODEL_FILENAME)
+    local tmpModel = destModel .. ".tmp"
+    LrFileUtils.createAllDirectories(modelsDir)
+
+    if statusCb then
+        statusCb("Загрузка ИИ-модели автоповорота (~80 МБ)...")
+    end
+
+    local tempDir = LrPathUtils.getStandardFilePath("temp")
+    if WIN_ENV then
+        local psPath = LrPathUtils.child(tempDir, "fbc_install_model.ps1")
+        local psBody = table.concat({
+            "$ErrorActionPreference = 'Stop'",
+            "[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12",
+            "$ProgressPreference = 'SilentlyContinue'",
+            string.format("$url = '%s'", psEscapeSingleQuote(MODEL_URL)),
+            string.format("$tmp = '%s'", psEscapeSingleQuote(tmpModel)),
+            string.format("$dest = '%s'", psEscapeSingleQuote(destModel)),
+            "if (Test-Path $tmp) { Remove-Item -Force $tmp }",
+            "Invoke-WebRequest -UseBasicParsing -Uri $url -OutFile $tmp",
+            "if ((Get-Item $tmp).Length -lt 10000000) { throw 'Downloaded model looks incomplete' }",
+            "Move-Item -Path $tmp -Destination $dest -Force",
+        }, "\r\n")
+
+        local f = io.open(psPath, "w")
+        if not f then
+            return false, "Не удалось создать временный скрипт загрузки модели"
+        end
+        f:write(psBody)
+        f:close()
+
+        local cmd = string.format('""powershell.exe" -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%s""', psPath)
+        local code = LrTasks.execute(cmd)
+        if LrFileUtils.exists(psPath) then LrFileUtils.delete(psPath) end
+        if code ~= 0 or not LrFileUtils.exists(destModel) then
+            return false, "Не удалось скачать ИИ-модель (код " .. tostring(code) .. ")."
+        end
+        return true, destModel
+    else
+        local cmd = table.concat({
+            "curl -fL --retry 3",
+            shEscapeSingleQuote(MODEL_URL),
+            "-o", shEscapeSingleQuote(tmpModel),
+            "&& mv -f", shEscapeSingleQuote(tmpModel), shEscapeSingleQuote(destModel),
+        }, " ")
+        local code = LrTasks.execute(cmd)
+        if code ~= 0 or not LrFileUtils.exists(destModel) then
+            return false, "Не удалось скачать ИИ-модель macOS (код " .. tostring(code) .. ")."
+        end
+        return true, destModel
+    end
 end
 
 local function readKvFile(path)
@@ -189,16 +436,27 @@ local function appendDebugLog(debugDir, line)
     end
 end
 
-local function buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
+local function buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
     local debugFlag = ""
     if debugImgPath and debugImgPath ~= "" then
         debugFlag = string.format(' --debug-out "%s"', debugImgPath)
     end
 
+    local modelFlag = ""
+    if modelPath and modelPath ~= "" then
+        modelFlag = string.format(' --model-path "%s"', modelPath)
+    end
+
+    local execPrefix
+    if runner.mode == "binary" then
+        execPrefix = string.format('"%s"', runner.exe)
+    else
+        execPrefix = string.format('"%s" "%s"', runner.exe, runner.script)
+    end
+
     local args = string.format(
-        '"%s" "%s" "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --is-inverted %d --orientation "%s" --out-kv "%s"%s',
-        pythonExe,
-        scriptPath,
+        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s',
+        execPrefix,
         jpgPath,
         opts.borderMode,
         tonumber(opts.borderPct) or 1.5,
@@ -214,6 +472,7 @@ local function buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInver
         isInvertedFlag,
         ori,
         kvPath,
+        modelFlag,
         debugFlag
     )
 
@@ -233,11 +492,39 @@ function Core.runOnSelection(opts)
             return
         end
 
-        local pythonExe = findPythonExe(opts)
-        local scriptPath = LrPathUtils.child(_PLUGIN.path, "film_crop_detector.py")
-        if not LrFileUtils.exists(scriptPath) then
-            LrDialogs.message("Film Border Auto-Crop", "Не найден скрипт:\n" .. scriptPath, "critical")
-            return
+        local progress = LrProgressScope({
+            title = "Выравнивание рамки плёнки",
+            functionContext = nil,
+        })
+        progress:setCancelable(true)
+
+        local runner = resolveRunner(opts)
+        if not runner then
+            progress:setCaption("Первый запуск: загрузка автономного движка (~35 МБ)...")
+            local ok, err = Core.installEngine(function(msg)
+                progress:setCaption(msg)
+            end, false)
+            runner = resolveRunner(opts)
+            if not ok or not runner then
+                progress:done()
+                LrDialogs.message(
+                    "Film Border Auto-Crop",
+                    "Не удалось автоматически установить движок обработки:\n" .. tostring(err or "ошибка загрузки"),
+                    "critical"
+                )
+                return
+            end
+        end
+
+        local modelPath = findOrientationModel()
+        if opts.autoRotate and not modelPath then
+            progress:setCaption("Первый запуск: загрузка ИИ-модели автоповорота (~80 МБ)...")
+            local mOk, mRes = Core.installModel(function(msg)
+                progress:setCaption(msg)
+            end, false)
+            if mOk then
+                modelPath = mRes
+            end
         end
 
         local tempDir = LrPathUtils.getStandardFilePath("temp")
@@ -245,14 +532,8 @@ function Core.runOnSelection(opts)
         if opts.debugMode then
             debugDir = LrPathUtils.child(tempDir, "FilmBorderCrop_Debug")
             LrFileUtils.createAllDirectories(debugDir)
-            appendDebugLog(debugDir, "=== Start batch: " .. tostring(#photos) .. " photos ===")
+            appendDebugLog(debugDir, "=== Start batch: " .. tostring(#photos) .. " photos (" .. runner.mode .. ") ===")
         end
-
-        local progress = LrProgressScope({
-            title = "Выравнивание рамки плёнки",
-            functionContext = nil,
-        })
-        progress:setCancelable(true)
 
         local okCount = 0
         local failCount = 0
@@ -345,7 +626,7 @@ function Core.runOnSelection(opts)
                 local dev = photo:getDevelopSettings() or {}
                 local ori = dev.orientation or "AB"
 
-                local cmd = buildCommand(pythonExe, scriptPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
+                local cmd = buildCommand(runner, modelPath, jpgPath, kvPath, ori, isInvertedFlag, debugImgPath, opts)
                 local exitCode = LrTasks.execute(cmd)
 
                 local kv, kvErr = readKvFile(kvPath)

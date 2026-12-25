@@ -504,7 +504,7 @@
 
     <section class="hero">
       <div>
-        <span class="pill"><span class="dot"></span><span data-i18n="pill">Adobe Lightroom Classic • v2.1.0</span></span>
+        <span class="pill"><span class="dot"></span><span data-i18n="pill">Adobe Lightroom Classic • v2.3.0</span></span>
         <h1 data-i18n="title">Ч/Б проявка негативов и ровная рамка плёнки в один клик</h1>
         <p class="lead" data-i18n="lead">
           Плагин для Lightroom Classic находит внутренние границы плёночного кадра на 35мм и 120 (6×6),
@@ -641,11 +641,9 @@
     <div class="two-col">
       <div class="panel">
         <ol>
-          <li data-i18n="s1">Склонируйте или скачайте репозиторий как папку <code>FilmBorderCrop.lrplugin</code> (требуется Python 3.10+ в <code>PATH</code>).</li>
-          <li data-i18n="s2">Установите зависимости и локальную ONNX-модель одной командой — запустите <code>install.bat</code> (Windows) или:
-            <pre>python setup_env.py</pre>
-          </li>
-          <li data-i18n="s3">В <strong>Lightroom Classic</strong> откройте <code>File → Plug-in Manager... → Add</code> и выберите папку <code>FilmBorderCrop.lrplugin</code>.</li>
+          <li data-i18n="s1">Скачайте <code>FilmBorderCrop.lrplugin.zip</code> со страницы <a href="https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest" target="_blank" rel="noopener">GitHub Releases</a> и распакуйте папку <code>FilmBorderCrop.lrplugin</code>. <strong>Python не требуется.</strong></li>
+          <li data-i18n="s2">В <strong>Lightroom Classic</strong> откройте <code>File → Plug-in Manager... → Add</code> и выберите папку <code>FilmBorderCrop.lrplugin</code>.</li>
+          <li data-i18n="s3">Плагин <strong>автоматически скачает</strong> автономный движок при добавлении (статус виден прямо в <em>Plug-in Manager</em>) и ONNX-модель (~80 МБ) при первом автоповороте.</li>
           <li data-i18n="s4">Выделите одно или серию фото и нажмите <code>Library / File → Plug-in Extras → Ч/Б инверсия + рамка плёнки</code>.</li>
         </ol>
       </div>
@@ -673,7 +671,7 @@
         navExamples: "Примеры",
         navFeatures: "Возможности",
         navInstall: "Установка",
-        pill: "Adobe Lightroom Classic • v2.1.0",
+        pill: "Adobe Lightroom Classic • v2.3.0",
         title: "Ч/Б проявка негативов и ровная рамка плёнки в один клик",
         lead: "Плагин для Lightroom Classic находит внутренние границы плёночного кадра на 35мм и 120 (6×6), выравнивает наклон, инвертирует Ч/Б негатив без влияния фильмодержателя, поворачивает кадр верхом вверх и оставляет идеально ровную чёрную рамку.",
         ctaInstall: "Установить плагин",
@@ -707,9 +705,9 @@
         f4Desc: "Локальная нейросеть определяет верх кадра и поворачивает фото на 90°, 180° или 270° только при высокой уверенности (≥ 0.72).",
         instTitle: "Установка и запуск в Lightroom Classic",
         instSub: "Работает в Windows и macOS. Недеструктивно меняет только параметры Develop в каталоге.",
-        s1: "Склонируйте или скачайте репозиторий как папку <code>FilmBorderCrop.lrplugin</code> (требуется Python 3.10+ в <code>PATH</code>).",
-        s2: "Установите зависимости и локальную ONNX-модель одной командой — запустите <code>install.bat</code> (Windows) или:<pre>python setup_env.py</pre>",
-        s3: "В <strong>Lightroom Classic</strong> откройте <code>File → Plug-in Manager... → Add</code> и выберите папку <code>FilmBorderCrop.lrplugin</code>.",
+        s1: "Скачайте <code>FilmBorderCrop.lrplugin.zip</code> со страницы <a href=\"https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest\" target=\"_blank\" rel=\"noopener\">GitHub Releases</a> и распакуйте папку <code>FilmBorderCrop.lrplugin</code>. <strong>Python не требуется.</strong>",
+        s2: "В <strong>Lightroom Classic</strong> откройте <code>File → Plug-in Manager... → Add</code> и выберите папку <code>FilmBorderCrop.lrplugin</code>.",
+        s3: "Плагин <strong>автоматически скачает</strong> автономный движок при добавлении (статус виден прямо в <em>Plug-in Manager</em>) и ONNX-модель (~80 МБ) при первом автоповороте.",
         s4: "Выделите одно или серию фото и нажмите <code>Library / File → Plug-in Extras → Ч/Б инверсия + рамка плёнки</code>.",
         spHost: "Совместимость",
         spFiles: "Форматы файлов",
@@ -724,7 +722,7 @@
         navExamples: "Examples",
         navFeatures: "Features",
         navInstall: "Install",
-        pill: "Adobe Lightroom Classic • v2.1.0",
+        pill: "Adobe Lightroom Classic • v2.3.0",
         title: "B&W Negative Inversion & Even Film Borders in One Click",
         lead: "A Lightroom Classic plugin that detects inner film borders on 35mm and 120 (6×6) camera scans, straightens tilt from the clearest edge, inverts B&W negatives cleanly without holder bias, auto-rotates upright offline, and leaves equal black film borders.",
         ctaInstall: "Install Plugin",
@@ -758,9 +756,9 @@
         f4Desc: "A local neural model detects upright orientation and rotates 90°, 180°, or 270° only when confidence ≥ 0.72.",
         instTitle: "Install & Use in Lightroom Classic",
         instSub: "Works on Windows & macOS. Non-destructive Develop adjustments only.",
-        s1: "Clone or download this repository into a <code>FilmBorderCrop.lrplugin</code> folder (requires Python 3.10+ in <code>PATH</code>).",
-        s2: "Install dependencies and the local ONNX model in one step — run <code>install.bat</code> (Windows) or:<pre>python setup_env.py</pre>",
-        s3: "In <strong>Lightroom Classic</strong>, go to <code>File → Plug-in Manager... → Add</code> and select <code>FilmBorderCrop.lrplugin</code>.",
+        s1: "Download <code>FilmBorderCrop.lrplugin.zip</code> from <a href=\"https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest\" target=\"_blank\" rel=\"noopener\">GitHub Releases</a> and unzip <code>FilmBorderCrop.lrplugin</code>. <strong>No Python required.</strong>",
+        s2: "In <strong>Lightroom Classic</strong>, go to <code>File → Plug-in Manager... → Add</code> and select <code>FilmBorderCrop.lrplugin</code>.",
+        s3: "The plugin <strong>automatically downloads</strong> its standalone engine on install (status is shown in <em>Plug-in Manager</em>) and the ~80 MB ONNX model on first auto-rotate.",
         s4: "Select one or more photos and run <code>Library / File → Plug-in Extras → Ч/Б инверсия + рамка плёнки</code>.",
         spHost: "Compatibility",
         spFiles: "File Formats",

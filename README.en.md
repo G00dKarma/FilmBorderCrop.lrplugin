@@ -36,25 +36,26 @@ An **Adobe Lightroom Classic** plugin that inverts raw B&W negatives, straighten
 
 ---
 
-## Quick Installation
+## Quick Installation (No Python Required!)
 
 ### Requirements
 - **Adobe Lightroom Classic** (Windows or macOS).
-- **Python 3.10+** available in `PATH`.
+- Everything else (**standalone processing binary** and **ONNX auto-rotation model**) is **automatically downloaded by the plugin** on installation in **Plug-in Manager** or on first run.
 
 ### Steps
-1. Clone or download this repository as `FilmBorderCrop.lrplugin`:
-   ```bash
-   git clone https://github.com/G00dKarma/FilmBorderCrop.lrplugin.git
-   ```
-2. Run the environment installer inside the plugin folder:
-   - **Windows**: double-click `install.bat` (creates `.venv`, installs `pillow`, `numpy`, `onnxruntime`, and downloads the ~80 MB ONNX orientation model).
-   - **macOS / Linux**:
-     ```bash
-     python3 setup_env.py
-     ```
-     *(To skip the ONNX orientation model, pass `--no-model`: `python setup_env.py --no-model`.)*
+1. Download **`FilmBorderCrop.lrplugin.zip`** from [GitHub Releases](https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest) (or download this repository as `FilmBorderCrop.lrplugin`).
+2. Extract the `FilmBorderCrop.lrplugin` folder.
 3. In **Lightroom Classic**, open **File → Plug-in Manager... → Add** and select the `FilmBorderCrop.lrplugin` folder.
+4. The plugin automatically fetches the standalone binary for your OS (you can also view status or update anytime in **Plug-in Manager**). The ~80 MB ONNX orientation model downloads automatically on first run when auto-rotate is enabled.
+
+<details>
+<summary>Developer mode (optional Python / .venv setup)</summary>
+
+If you modify `film_crop_detector.py` locally, you can still create a `.venv`:
+- **Windows**: double-click `install.bat`
+- **macOS / Linux**: `python3 setup_env.py`
+
+</details>
 
 ---
 
