@@ -20,6 +20,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
     props.bwContrast = prefs.bwContrast
     props.bwBrightness = prefs.bwBrightness
     props.autoRotate = prefs.autoRotate
+    props.flipHorizontal = prefs.flipHorizontal
     props.outputMode = prefs.outputMode
     props.padBorder = prefs.padBorder
     props.debugMode = prefs.debugMode
@@ -48,8 +49,13 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
                 },
                 width = 270,
                 enabled = bind {
-                    key = "bwMode",
-                    transform = function(v) return v ~= "crop_only" end,
+                    keys = {
+                        { key = "bwMode" },
+                        { key = "flipHorizontal" },
+                    },
+                    operation = function(binder, value, toView)
+                        return props.bwMode ~= "crop_only" or props.flipHorizontal == true
+                    end,
                 },
             },
         },
@@ -245,6 +251,18 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
 
         f:row {
             f:static_text {
+                title = "Зеркально (эмульсия):",
+                width = 170,
+                alignment = "right",
+            },
+            f:checkbox {
+                title = "Отразить по горизонтали (создаст зеркальную JPEG/TIFF-копию)",
+                value = bind "flipHorizontal",
+            },
+        },
+
+        f:row {
+            f:static_text {
                 title = "Опорный край для угла:",
                 width = 170,
                 alignment = "right",
@@ -347,6 +365,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
         prefs.bwContrast = props.bwContrast
         prefs.bwBrightness = props.bwBrightness
         prefs.autoRotate = props.autoRotate
+        prefs.flipHorizontal = props.flipHorizontal
         prefs.outputMode = props.outputMode
         prefs.padBorder = props.padBorder
         prefs.debugMode = props.debugMode
@@ -364,6 +383,7 @@ LrFunctionContext.callWithContext("FilmBorderCropDialog", function(context)
             bwContrast = props.bwContrast,
             bwBrightness = props.bwBrightness,
             autoRotate = props.autoRotate,
+            flipHorizontal = props.flipHorizontal,
             outputMode = props.outputMode,
             padBorder = props.padBorder,
             debugMode = props.debugMode,

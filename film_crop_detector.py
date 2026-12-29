@@ -1531,6 +1531,7 @@ def _save_debug_images(
     render_out: str | None,
     tone_curve: list[int] | None = None,
     rotate_cw: int = 0,
+    flip_horizontal: bool = False,
 ) -> None:
     """Save visual inspection overlay and/or straightened-cropped output."""
     w, h = img.size
@@ -1581,11 +1582,16 @@ def _save_debug_images(
         out_cropped = _render_cropped_positive(img, crop_info, tone_curve=tone_curve)
         if rotate_cw:
             out_cropped = out_cropped.rotate(-rotate_cw, expand=True)
+        if flip_horizontal:
+            out_cropped = out_cropped.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         out_cropped.save(render_out, quality=95)
 
 
 def _compute_rotated_pad_fracs(
-    det: dict[str, Any], crop_info: dict[str, Any], rotate_cw: int
+    det: dict[str, Any],
+    crop_info: dict[str, Any],
+    rotate_cw: int,
+    flip_horizontal: bool = False,
 ) -> dict[str, float]:
     """Convert unrotated padding pixel counts into normalized upright export fractions."""
     pu = crop_info.get("pad_unrot_px") or {"left": 0.0, "top": 0.0, "right": 0.0, "bottom": 0.0}
@@ -1618,6 +1624,9 @@ def _compute_rotated_pad_fracs(
         rl, rt, rr, rb = pl, pt, pr, pb
         rw, rh = box_w, box_h
 
+    if flip_horizontal:
+        rl, rr = rr, rl
+
     return {
         "pad_left_frac": round(rl / rw, 6),
         "pad_top_frac": round(rt / rh, 6),
@@ -1635,47 +1644,54 @@ def _apply_film_border_padding(
     pad_gray: float = 10.0,
     pad_noise: float = 1.8,
     force_square: bool = False,
+    flip_horizontal: bool = False,
 ) -> tuple[int, int]:
-    """Paint synthetic dark film border pixels around an exported image in-place."""
+    """Optionally flip horizontally and paint synthetic dark film border around an image in-place."""
     with Image.open(img_path) as im:
         exif_bytes = im.info.get("exif")
         icc_profile = im.info.get("icc_profile")
         orig_mode = im.mode
-        work = im.convert("RGB") if orig_mode != "RGB" else im.copy()
+        w0, h0 = im.size
 
-    w, h = work.size
-    pl = max(0, int(round(w * max(0.0, left_frac))))
-    pr = max(0, int(round(w * max(0.0, right_frac))))
-    pt = max(0, int(round(h * max(0.0, top_frac))))
-    pb = max(0, int(round(h * max(0.0, bottom_frac))))
+        pl = max(0, int(round(w0 * max(0.0, left_frac))))
+        pr = max(0, int(round(w0 * max(0.0, right_frac))))
+        pt = max(0, int(round(h0 * max(0.0, top_frac))))
+        pb = max(0, int(round(h0 * max(0.0, bottom_frac))))
 
-    out_w = w + pl + pr
-    out_h = h + pt + pb
-    if force_square and out_w != out_h:
-        # Adjust smaller side evenly by <=2px rounding delta so 120 stays 1:1 exact
-        diff = abs(out_w - out_h)
-        if out_w < out_h:
-            add_l = diff // 2
-            pl += add_l
-            pr += diff - add_l
-            out_w = w + pl + pr
+        if max(pl, pt, pr, pb) == 0 and (not force_square or w0 == h0):
+            if not flip_horizontal:
+                return w0, h0
+            out_im = im.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            out_w, out_h = out_im.size
         else:
-            add_t = diff // 2
-            pt += add_t
-            pb += diff - add_t
+            work = im.convert("RGB") if orig_mode != "RGB" else im.copy()
+            if flip_horizontal:
+                work = work.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            w, h = work.size
+            out_w = w + pl + pr
             out_h = h + pt + pb
+            if force_square and out_w != out_h:
+                diff = abs(out_w - out_h)
+                if out_w < out_h:
+                    add_l = diff // 2
+                    pl += add_l
+                    pr += diff - add_l
+                    out_w = w + pl + pr
+                else:
+                    add_t = diff // 2
+                    pt += add_t
+                    pb += diff - add_t
+                    out_h = h + pt + pb
 
-    rng = np.random.default_rng(42)
-    base_noise = rng.normal(float(pad_gray), float(max(0.2, pad_noise)), size=(out_h, out_w))
-    base_u8 = np.clip(np.rint(base_noise), 0, 255).astype(np.uint8)
-    canvas = np.repeat(base_u8[:, :, None], 3, axis=2)
-
-    src_arr = np.asarray(work, dtype=np.uint8)
-    canvas[pt : pt + h, pl : pl + w, :] = src_arr
-
-    out_im = Image.fromarray(canvas, mode="RGB")
-    if orig_mode == "L":
-        out_im = out_im.convert("L")
+            rng = np.random.default_rng(42)
+            base_noise = rng.normal(float(pad_gray), float(max(0.2, pad_noise)), size=(out_h, out_w))
+            base_u8 = np.clip(np.rint(base_noise), 0, 255).astype(np.uint8)
+            canvas = np.repeat(base_u8[:, :, None], 3, axis=2)
+            src_arr = np.asarray(work, dtype=np.uint8)
+            canvas[pt : pt + h, pl : pl + w, :] = src_arr
+            out_im = Image.fromarray(canvas, mode="RGB")
+            if orig_mode == "L":
+                out_im = out_im.convert("L")
 
     save_kwargs: dict[str, Any] = {}
     if exif_bytes:
@@ -1712,6 +1728,7 @@ def _write_kv_file(path: str, data: dict[str, Any]) -> None:
         lines.append(f"is_negative={1 if data.get('is_negative') else 0}")
         lines.append(f"rotate_cw={int(data.get('rotate_cw', 0))}")
         lines.append(f"rotate_conf={data.get('rotate_conf', 0.0)}")
+        lines.append(f"flip_horizontal={1 if data.get('flip_horizontal') else 0}")
         lines.append(f"pad_left_frac={data.get('pad_left_frac', 0.0)}")
         lines.append(f"pad_top_frac={data.get('pad_top_frac', 0.0)}")
         lines.append(f"pad_right_frac={data.get('pad_right_frac', 0.0)}")
@@ -1765,6 +1782,8 @@ def main() -> int:
     parser.add_argument("--bw-brightness", type=float, default=0.0, help="Positive midtone offset (-30..30)")
     parser.add_argument("--auto-rotate", type=int, default=1, help="1 to auto-detect 0/90/180/270 upright rotation")
     parser.add_argument("--auto-rotate-min-conf", type=float, default=0.72, help="Min confidence to apply 90/180/270 rotation")
+    parser.add_argument("--flip-horizontal", type=int, default=0, help="1 if film was scanned emulsion-side down (mirrored horizontally)")
+    parser.add_argument("--flip-apply", type=int, default=0, help="1 to mirror image_path horizontally in-place")
     parser.add_argument("--is-inverted", type=int, default=-1, help="Hint from LrC: 1=already positive, 0=raw negative, -1=auto")
     parser.add_argument("--orientation", default="AB", help="Lightroom Develop orientation code")
     parser.add_argument("--model-path", default=None, help="Optional explicit path to orientation ONNX model")
@@ -1784,21 +1803,22 @@ def main() -> int:
     args = parser.parse_args()
 
     img_path = Path(args.image_path)
-    if args.pad_apply:
+    if args.pad_apply or args.flip_apply:
         if not img_path.is_file():
             return 1
         try:
             ow, oh = _apply_film_border_padding(
                 img_path,
-                left_frac=args.pad_left,
-                top_frac=args.pad_top,
-                right_frac=args.pad_right,
-                bottom_frac=args.pad_bottom,
+                left_frac=args.pad_left if args.pad_apply else 0.0,
+                top_frac=args.pad_top if args.pad_apply else 0.0,
+                right_frac=args.pad_right if args.pad_apply else 0.0,
+                bottom_frac=args.pad_bottom if args.pad_apply else 0.0,
                 pad_gray=args.pad_gray,
                 pad_noise=args.pad_noise,
-                force_square=bool(args.pad_square),
+                force_square=bool(args.pad_square) if args.pad_apply else False,
+                flip_horizontal=bool(args.flip_apply),
             )
-            print(json.dumps({"ok": True, "padded_w": ow, "padded_h": oh}))
+            print(json.dumps({"ok": True, "padded_w": ow, "padded_h": oh, "flipped": bool(args.flip_apply)}))
             return 0
         except Exception as exc:
             print(json.dumps({"ok": False, "error": str(exc)}))
@@ -1857,16 +1877,26 @@ def main() -> int:
             det.pop("_inv_gray", None)
             det.pop("_scale", None)
 
+            flip_h = bool(args.flip_horizontal)
             rotate_cw, rotate_conf = 0, 0.0
             if args.auto_rotate:
                 pos_preview = _render_cropped_positive(img, crop_info, tone_curve=tone_curve)
-                rotate_cw, rotate_conf = _detect_upright_rotation(
+                if flip_h:
+                    # Feed an un-mirrored image to the upright AI, then convert
+                    # post-flip rotation to pre-flip Lightroom rotation: (360 - deg) % 360.
+                    pos_preview = pos_preview.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+                rot_upright, rotate_conf = _detect_upright_rotation(
                     pos_preview,
                     min_conf=args.auto_rotate_min_conf,
                     model_path=args.model_path,
                 )
+                rotate_cw = ((360 - rot_upright) % 360) if (flip_h and rot_upright) else rot_upright
 
-            pad_fracs = _compute_rotated_pad_fracs(det, crop_info, rotate_cw) if args.pad_border else {}
+            pad_fracs = (
+                _compute_rotated_pad_fracs(det, crop_info, rotate_cw, flip_horizontal=flip_h)
+                if args.pad_border
+                else {}
+            )
 
             if args.debug_out or args.render_out:
                 _save_debug_images(
@@ -1877,6 +1907,7 @@ def main() -> int:
                     args.render_out,
                     tone_curve=tone_curve,
                     rotate_cw=rotate_cw,
+                    flip_horizontal=flip_h,
                 )
     except Exception as exc:
         err_res = {"ok": False, "error": str(exc)}
@@ -1885,7 +1916,15 @@ def main() -> int:
         print(json.dumps(err_res))
         return 1
 
-    result = {"ok": True, **det, **crop_info, **pad_fracs, "rotate_cw": rotate_cw, "rotate_conf": rotate_conf}
+    result = {
+        "ok": True,
+        **det,
+        **crop_info,
+        **pad_fracs,
+        "rotate_cw": rotate_cw,
+        "rotate_conf": rotate_conf,
+        "flip_horizontal": flip_h,
+    }
     if tone_curve:
         result["tone_curve"] = tone_curve
     if args.out_kv:

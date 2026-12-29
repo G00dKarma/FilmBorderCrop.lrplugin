@@ -22,6 +22,7 @@ function Core.getDefaultPrefs()
     if prefs.bwContrast == nil then prefs.bwContrast = "natural" end
     if prefs.bwBrightness == nil then prefs.bwBrightness = 0 end
     if prefs.autoRotate == nil then prefs.autoRotate = true end
+    if prefs.flipHorizontal == nil then prefs.flipHorizontal = false end
     if prefs.outputMode == nil then prefs.outputMode = "jpeg_positive" end
     if prefs.padBorder == nil then prefs.padBorder = false end
     if prefs.debugMode == nil then prefs.debugMode = false end
@@ -562,38 +563,43 @@ local function applyPhotoRotation(catalog, photo, photos, safePerPhotoRotate, cw
     end
 end
 
-local function uniqueDestPath(dirPath, baseName, ext)
-    local candidate = LrPathUtils.child(dirPath, baseName .. "_pos." .. ext)
+local function uniqueDestPath(dirPath, baseName, suffix, ext)
+    local tag = suffix or "_pos"
+    local candidate = LrPathUtils.child(dirPath, baseName .. tag .. "." .. ext)
     if not LrFileUtils.exists(candidate) then
         return candidate
     end
     for n = 2, 999 do
-        local alt = LrPathUtils.child(dirPath, string.format("%s_pos_%d.%s", baseName, n, ext))
+        local alt = LrPathUtils.child(dirPath, string.format("%s%s_%d.%s", baseName, tag, n, ext))
         if not LrFileUtils.exists(alt) then
             return alt
         end
     end
-    return LrPathUtils.child(dirPath, string.format("%s_pos_%d.%s", baseName, math.floor(os.clock() * 1000), ext))
+    return LrPathUtils.child(dirPath, string.format("%s%s_%d.%s", baseName, tag, math.floor(os.clock() * 1000), ext))
 end
 
-local function buildPadCommand(runner, exportedPath, padInfo)
+local function buildPostProcessCommand(runner, exportedPath, padInfo, flipHorizontal)
     local execPrefix
     if runner.mode == "binary" then
         execPrefix = string.format('"%s"', runner.exe)
     else
         execPrefix = string.format('"%s" "%s"', runner.exe, runner.script)
     end
+    local padApply = (padInfo ~= nil) and 1 or 0
+    local flipApply = flipHorizontal and 1 or 0
     local args = string.format(
-        '%s "%s" --pad-apply 1 --pad-left %.6f --pad-top %.6f --pad-right %.6f --pad-bottom %.6f --pad-gray %.2f --pad-noise %.2f --pad-square %d',
+        '%s "%s" --pad-apply %d --flip-apply %d --pad-left %.6f --pad-top %.6f --pad-right %.6f --pad-bottom %.6f --pad-gray %.2f --pad-noise %.2f --pad-square %d',
         execPrefix,
         exportedPath,
-        padInfo.left or 0.0,
-        padInfo.top or 0.0,
-        padInfo.right or 0.0,
-        padInfo.bottom or 0.0,
-        padInfo.gray or 10.0,
-        padInfo.noise or 1.8,
-        padInfo.square and 1 or 0
+        padApply,
+        flipApply,
+        padInfo and padInfo.left or 0.0,
+        padInfo and padInfo.top or 0.0,
+        padInfo and padInfo.right or 0.0,
+        padInfo and padInfo.bottom or 0.0,
+        padInfo and padInfo.gray or 10.0,
+        padInfo and padInfo.noise or 1.8,
+        (padInfo and padInfo.square) and 1 or 0
     )
     if WIN_ENV then
         return '"' .. args .. '"'
@@ -601,7 +607,7 @@ local function buildPadCommand(runner, exportedPath, padInfo)
     return args
 end
 
-local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx, runner, padInfo)
+local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx, runner, padInfo, flipHorizontal, fileSuffix)
     local origPath = photo:getRawMetadata("path")
     if not origPath or origPath == "" then
         return nil, nil, "не удалось определить путь исходного файла"
@@ -657,16 +663,17 @@ local function exportAndImportPositiveCopy(catalog, photo, origSnapshot, rotateC
         return nil, nil, errMsg or "экспорт позитивной копии не удался"
     end
 
-    if padInfo and runner and ((padInfo.left or 0) > 0 or (padInfo.top or 0) > 0 or (padInfo.right or 0) > 0 or (padInfo.bottom or 0) > 0) then
-        local padCmd = buildPadCommand(runner, exportedPath, padInfo)
-        local padExit = LrTasks.execute(padCmd)
-        if padExit ~= 0 then
+    local hasPad = padInfo and ((padInfo.left or 0) > 0 or (padInfo.top or 0) > 0 or (padInfo.right or 0) > 0 or (padInfo.bottom or 0) > 0)
+    if runner and (hasPad or flipHorizontal) then
+        local postCmd = buildPostProcessCommand(runner, exportedPath, hasPad and padInfo or nil, flipHorizontal)
+        local postExit = LrTasks.execute(postCmd)
+        if postExit ~= 0 then
             LrFileUtils.delete(stageDir)
-            return nil, nil, "ошибка дорисовки недостающей рамки (код " .. tostring(padExit) .. ")"
+            return nil, nil, "ошибка постобработки копии (код " .. tostring(postExit) .. ")"
         end
     end
 
-    local destPath = uniqueDestPath(sourceDir, baseName, ext)
+    local destPath = uniqueDestPath(sourceDir, baseName, fileSuffix, ext)
     -- Use copy + delete instead of move so cross-drive moves (C: temp -> D:/E: catalog) never fail on Windows
     local copied = LrFileUtils.copy(exportedPath, destPath)
     if LrFileUtils.exists(exportedPath) then LrFileUtils.delete(exportedPath) end
@@ -737,7 +744,7 @@ local function buildCommand(runner, modelPath, borderModelPath, jpgPath, kvPath,
     end
 
     local args = string.format(
-        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --pad-border %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s%s',
+        '%s "%s" --border-mode "%s" --border-pct %.3f --straighten %d --max-angle %.2f --threshold-offset %.1f --angle-source "%s" --film-format "%s" --bw-mode "%s" --bw-contrast "%s" --bw-brightness %.1f --auto-rotate %d --flip-horizontal %d --pad-border %d --is-inverted %d --orientation "%s" --out-kv "%s"%s%s%s',
         execPrefix,
         jpgPath,
         opts.borderMode,
@@ -751,6 +758,7 @@ local function buildCommand(runner, modelPath, borderModelPath, jpgPath, kvPath,
         opts.bwContrast or "natural",
         tonumber(opts.bwBrightness) or 0.0,
         opts.autoRotate and 1 or 0,
+        opts.flipHorizontal and 1 or 0,
         opts.padBorder and 1 or 0,
         isInvertedFlag,
         ori,
@@ -1016,11 +1024,12 @@ function Core.runOnSelection(opts)
                             local padR = tonumber(kv.pad_right_frac) or 0.0
                             local padB = tonumber(kv.pad_bottom_frac) or 0.0
                             local needsPad = opts.padBorder and (padL > 0 or padT > 0 or padR > 0 or padB > 0)
+                            local needsFlip = (opts.flipHorizontal == true)
 
                             local makePositiveCopy = (
                                 (convertedNow or alreadyInverted)
                                 and (opts.outputMode == "jpeg_positive" or opts.outputMode == "tiff_positive")
-                            ) or needsPad
+                            ) or needsPad or needsFlip
 
                             if makePositiveCopy then
                                 local padInfo = nil
@@ -1035,9 +1044,11 @@ function Core.runOnSelection(opts)
                                         square = (kv.applied_format == "120"),
                                     }
                                 end
-                                progress:setCaption(string.format("%d / %d: экспорт%s (%s)...", idx, #photos, needsPad and " + рамка" or " позитива", name))
+                                local fileSuffix = (convertedNow or alreadyInverted) and "_pos" or "_flip"
+                                local opDesc = needsFlip and (needsPad and " + зеркало + рамка" or " + зеркало") or (needsPad and " + рамка" or " позитива")
+                                progress:setCaption(string.format("%d / %d: экспорт%s (%s)...", idx, #photos, opDesc, name))
                                 local newPhoto, _, posErr = exportAndImportPositiveCopy(
-                                    catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx, runner, padInfo
+                                    catalog, photo, origSnapshot, rotateCw, photos, safePerPhotoRotate, opts, tempDir, idx, runner, padInfo, needsFlip, fileSuffix
                                 )
                                 if newPhoto then
                                     table.insert(createdPhotos, newPhoto)
@@ -1122,7 +1133,11 @@ function Core.runOnSelection(opts)
             local fmtLabel = (lastFormat == "120") and "120 (1:1)" or "35мм"
             local actionLabel
             if lastCreatedPos then
-                actionLabel = (opts.outputMode == "tiff_positive") and "Позитив TIFF 16-bit" or "Позитив JPEG"
+                if not lastConverted and opts.flipHorizontal then
+                    actionLabel = (opts.outputMode == "tiff_positive") and "Зеркальный TIFF 16-bit" or "Зеркальный JPEG"
+                else
+                    actionLabel = (opts.outputMode == "tiff_positive") and "Позитив TIFF 16-bit" or "Позитив JPEG"
+                end
             elseif opts.borderMode == "no_crop" then
                 actionLabel = "Выравнивание и поворот"
             elseif opts.borderMode == "crop_out" then
@@ -1133,7 +1148,8 @@ function Core.runOnSelection(opts)
                 actionLabel = "Рамка выровнена"
             end
             local rotLabel = (lastRotateCw ~= 0) and string.format(", поворот +%d°", lastRotateCw) or ""
-            LrDialogs.showBezel(string.format("%s (%s, %s, %.2f°%s)", actionLabel, fmtLabel, sideLabel, lastAngle or 0.0, rotLabel), 2.8)
+            local flipLabel = (lastCreatedPos and opts.flipHorizontal and lastConverted) and ", зеркало" or ""
+            LrDialogs.showBezel(string.format("%s (%s, %s, %.2f°%s%s)", actionLabel, fmtLabel, sideLabel, lastAngle or 0.0, rotLabel, flipLabel), 2.8)
         end
     end)
 end

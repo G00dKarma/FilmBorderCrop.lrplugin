@@ -32,7 +32,7 @@ An **Adobe Lightroom Classic** plugin that inverts raw B&W negatives, straighten
    - **35mm** — free aspect ratio (`CropConstrainAspectRatio = false`), stepping outward independently from each edge;
    - **120 (6×6)** — always outputs a strict `1:1` square (even if one edge has bright highlights touching the border).
 4. **Best-Edge Straightening** (`CropAngle`) using the single clearest film border edge (or a manually selected edge).
-5. **Offline ONNX Auto-Rotation** (`0° / 90° / 180° / 270°`) using `orientation_model_v2_0.9882.onnx` when confidence `>= 0.72`.
+5. **Offline ONNX Auto-Rotation & Emulsion Mirror Flip** (`0° / 90° / 180° / 270°`) using `orientation_model_v2_0.9882.onnx` when confidence `>= 0.72`, plus optional horizontal mirror flip for scans taken emulsion-side down.
 
 ---
 

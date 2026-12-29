@@ -13,6 +13,7 @@ Core.runOnSelection({
     bwContrast = prefs.bwContrast,
     bwBrightness = prefs.bwBrightness,
     autoRotate = prefs.autoRotate,
+    flipHorizontal = prefs.flipHorizontal,
     outputMode = prefs.outputMode,
     padBorder = prefs.padBorder,
     debugMode = prefs.debugMode,

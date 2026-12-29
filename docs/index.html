@@ -504,7 +504,7 @@
 
     <section class="hero">
       <div>
-        <span class="pill"><span class="dot"></span><span data-i18n="pill">Adobe Lightroom Classic • v2.7.0</span></span>
+        <span class="pill"><span class="dot"></span><span data-i18n="pill">Adobe Lightroom Classic • v2.8.0</span></span>
         <h1 data-i18n="title">Ч/Б проявка негативов и ровная рамка плёнки в один клик</h1>
         <p class="lead" data-i18n="lead">
           Плагин для Lightroom Classic находит внутренние границы плёночного кадра на 35мм и 120 (6×6),
@@ -671,7 +671,7 @@
         navExamples: "Примеры",
         navFeatures: "Возможности",
         navInstall: "Установка",
-        pill: "Adobe Lightroom Classic • v2.7.0",
+        pill: "Adobe Lightroom Classic • v2.8.0",
         title: "Ч/Б проявка негативов и ровная рамка плёнки в один клик",
         lead: "Плагин для Lightroom Classic находит внутренние границы плёночного кадра на 35мм и 120 (6×6), выравнивает наклон, инвертирует Ч/Б негатив без влияния фильмодержателя, поворачивает кадр верхом вверх и оставляет идеально ровную чёрную рамку.",
         ctaInstall: "Установить плагин",
@@ -701,8 +701,8 @@
         f2Desc: "Распознаёт 35мм (свободный отступ без замка пропорций) и 120-й формат: для 6×6 всегда строит строгий квадрат 1:1.",
         f3Title: "Гибридный ИИ + RANSAC по краям",
         f3Desc: "Нейросеть film_border_v1.onnx (8.3 МБ) отделяет кадр от ракорда на тёмных снимках и отсекает ложные тени, а RANSAC с субпиксельной точностью выравнивает край.",
-        f4Title: "Офлайн авто-поворот (ONNX)",
-        f4Desc: "Локальная нейросеть определяет верх кадра и поворачивает фото на 90°, 180° или 270° только при высокой уверенности (≥ 0.72).",
+        f4Title: "Авто-поворот и зеркало (эмульсия)",
+        f4Desc: "Локальная нейросеть определяет верх кадра (90°/180°/270° при уверенности ≥ 0.72), а опция «Зеркально» отражает сканы со стороны эмульсии.",
         instTitle: "Установка и запуск в Lightroom Classic",
         instSub: "Работает в Windows и macOS. Недеструктивно меняет только параметры Develop в каталоге.",
         s1: "Скачайте <code>FilmBorderCrop.lrplugin.zip</code> со страницы <a href=\"https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest\" target=\"_blank\" rel=\"noopener\">GitHub Releases</a> и распакуйте папку <code>FilmBorderCrop.lrplugin</code>. <strong>Python не требуется.</strong>",
@@ -722,7 +722,7 @@
         navExamples: "Examples",
         navFeatures: "Features",
         navInstall: "Install",
-        pill: "Adobe Lightroom Classic • v2.7.0",
+        pill: "Adobe Lightroom Classic • v2.8.0",
         title: "B&W Negative Inversion & Even Film Borders in One Click",
         lead: "A Lightroom Classic plugin that detects inner film borders on 35mm and 120 (6×6) camera scans, straightens tilt from the clearest edge, inverts B&W negatives cleanly without holder bias, auto-rotates upright offline, and leaves equal black film borders.",
         ctaInstall: "Install Plugin",
@@ -752,8 +752,8 @@
         f2Desc: "Detects 35mm (unlocked aspect ratio) vs 120 medium format: always crops 6×6 frames into an exact 1:1 square.",
         f3Title: "Hybrid AI + Sub-Pixel RANSAC",
         f3Desc: "Local film_border_v1.onnx (8.3 MB) segments dark frames and vetoes interior shadow false cuts, while sub-pixel RANSAC locks onto the sharpest edge for CropAngle.",
-        f4Title: "Offline ONNX Auto-Rotation",
-        f4Desc: "A local neural model detects upright orientation and rotates 90°, 180°, or 270° only when confidence ≥ 0.72.",
+        f4Title: "Auto-Rotate &amp; Emulsion Mirror",
+        f4Desc: "Local ONNX AI detects upright orientation (90°/180°/270° at ≥ 0.72 confidence), plus an optional horizontal mirror flip for emulsion-side film scans.",
         instTitle: "Install & Use in Lightroom Classic",
         instSub: "Works on Windows & macOS. Non-destructive Develop adjustments only.",
         s1: "Download <code>FilmBorderCrop.lrplugin.zip</code> from <a href=\"https://github.com/G00dKarma/FilmBorderCrop.lrplugin/releases/latest\" target=\"_blank\" rel=\"noopener\">GitHub Releases</a> and unzip <code>FilmBorderCrop.lrplugin</code>. <strong>No Python required.</strong>",
