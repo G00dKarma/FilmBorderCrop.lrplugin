@@ -13,12 +13,12 @@ An **Adobe Lightroom Classic** plugin that inverts raw B&W negatives, straighten
 ## Examples
 
 ### 120 (6×6) Raw Negative → Inverted 1:1 Positive + Auto-Rotate `+90°` + Even Border
-| Before (sideways raw negative, `+1.8°`, film holder) | After (inverted, `+90° CW`, `1:1`, clean `3.5 px` border) |
+| Before (sideways raw negative, `-1.8°`, film holder) | After (inverted, `+90° CW`, `1:1`, clean `14 px` border) |
 | :---: | :---: |
 | <img src="docs/assets/120_before.jpg" width="420" alt="120 negative before"> | <img src="docs/assets/120_after.jpg" width="340" alt="120 positive after"> |
 
 ### 35mm Scan: Tilt Correction (`-2.08°`) & Uniform Borders
-| Before (uneven borders, `-2.08°` tilt) | After (straightened by top edge, `11.1 px` border) |
+| Before (uneven borders, `-2.08°` tilt) | After (straightened, uniform `14 px` border) |
 | :---: | :---: |
 | <img src="docs/assets/35mm_before.jpg" width="400" alt="35mm before"> | <img src="docs/assets/35mm_after.jpg" width="400" alt="35mm after"> |
 

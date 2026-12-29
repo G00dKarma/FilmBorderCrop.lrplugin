@@ -563,11 +563,11 @@
         </div>
         <div class="compare-hint">
           <span data-i18n="dragHint">← потяните ползунок для сравнения →</span>
-          <span>border = 11.1 px</span>
+          <span>border = 14 px</span>
         </div>
         <div class="example-meta" data-i18n="ex35Meta">
-          Вход: завал -2.08°, поля сверху 35 px, снизу 77 px, слева 99 px.<br>
-          Выход: опорный край — верх, CropAngle = -2.08°, ровная рамка 11.1 px.
+          Вход: завал -2.08°, неровные края скана.<br>
+          Выход: выровнено по краю кадра, ровная рамка 14 px со всех сторон.
         </div>
       </div>
 
@@ -587,8 +587,8 @@
           </div>
         </div>
         <div class="example-meta" data-i18n="ex120Meta">
-          Вход: сырой негатив на боку (-90°), завал +1.8°, чёрный держатель.<br>
-          Выход: инверсия (base 214), автоповорот +90° (0.925), квадрат 1:1, рамка 10 px.
+          Вход: сырой негатив на боку (-90°), завал -1.8°, фильмодержатель.<br>
+          Выход: инверсия (base 208), автоповорот +90°, квадрат 1:1, ровная рамка 14 px.
         </div>
       </div>
     </div>
@@ -679,7 +679,7 @@
         stat1: "<strong>100% локально</strong> — без облака",
         stat2: "<strong>RAW / DNG / TIFF / JPG</strong>",
         stat3: "<strong>35mm &amp; 120 (1:1)</strong>",
-        heroBarLeft: "120 6×6 • стиль Ilford HP5",
+        heroBarLeft: "120 6×6 • реальный скан",
         tagBefore: "ДО (негатив)",
         tagAfter: "ПОСЛЕ (позитив 1:1)",
         tagBeforeShort: "ДО",
@@ -689,10 +689,10 @@
         ex35Title: "35мм: выравнивание завала и ровная рамка",
         ex35Badge: "35mm • -2.08° → ровно",
         dragHint: "← потяните ползунок для сравнения →",
-        ex35Meta: "Вход: завал -2.08°, поля сверху 35 px, снизу 77 px, слева 99 px.<br>Выход: опорный край — верх, CropAngle = -2.08°, ровная рамка 11.1 px.",
+        ex35Meta: "Вход: завал -2.08°, неровные края скана.<br>Выход: выровнено по краю кадра, ровная рамка 14 px со всех сторон.",
         ex120Title: "120 (6×6) негатив: инверсия + 1:1 + автоповорот",
         ex120Badge: "120 → 1:1 • +90° CW",
-        ex120Meta: "Вход: сырой негатив на боку (-90°), завал +1.8°, чёрный держатель.<br>Выход: инверсия (base 214), автоповорот +90° (0.926), квадрат 1:1, чистая рамка 3.5 px без засветок.",
+        ex120Meta: "Вход: сырой негатив на боку (-90°), завал -1.8°, фильмодержатель.<br>Выход: инверсия (base 208), автоповорот +90°, квадрат 1:1, чистая рамка 14 px.",
         featTitle: "Возможности плагина",
         featSub: "Создан для реальной пересъёмки плёнки на цифровую камеру (Canon CR3, DNG, TIFF, JPG).",
         f1Title: "Ч/Б проявка и нормальные ползунки",
@@ -730,7 +730,7 @@
         stat1: "<strong>100% Local</strong> — no cloud",
         stat2: "<strong>RAW / DNG / TIFF / JPG</strong>",
         stat3: "<strong>35mm &amp; 120 (1:1)</strong>",
-        heroBarLeft: "120 6×6 • Ilford HP5 style",
+        heroBarLeft: "120 6×6 • Real film scan",
         tagBefore: "BEFORE (Negative)",
         tagAfter: "AFTER (1:1 Positive)",
         tagBeforeShort: "BEFORE",
@@ -740,10 +740,10 @@
         ex35Title: "35mm Scan: Tilt Correction & Even Border",
         ex35Badge: "35mm • -2.08° → level",
         dragHint: "← drag slider to compare →",
-        ex35Meta: "Input: -2.08° tilt, uneven margins (top 35 px, bottom 77 px, left 99 px).<br>Output: reference edge = top, CropAngle = -2.08°, uniform 11.1 px border.",
+        ex35Meta: "Input: -2.08° tilt, uneven scan margins.<br>Output: straightened to frame edge, uniform 14 px border on all sides.",
         ex120Title: "120 (6×6) Negative: Inversion + 1:1 + Auto-Rotate",
         ex120Badge: "120 → 1:1 • +90° CW",
-        ex120Meta: "Input: sideways raw negative (-90°), +1.8° tilt, black film holder.<br>Output: inverted (base 214), auto-rotated +90° (0.926), 1:1 square, clean 3.5 px border with zero bleed.",
+        ex120Meta: "Input: sideways raw negative (-90°), -1.8° tilt, film holder.<br>Output: inverted (base 208), auto-rotated +90° CW, 1:1 square, clean 14 px border.",
         featTitle: "Key Features",
         featSub: "Built for DSLR/mirrorless camera scanning workflows (Canon CR3, DNG, TIFF, JPG).",
         f1Title: "Clean B&amp;W Inversion &amp; Normal Sliders",
